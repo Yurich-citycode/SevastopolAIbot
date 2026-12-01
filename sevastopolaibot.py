@@ -167,14 +167,20 @@ async def refresh_cache_once():
         async with CACHE_LOCK:
             food_key = next((n for n in ("Где поесть?", "Где поесть") if n in sheets), next(iter(sheets), None))
             if food_key:
-                df = await loop.run_in_executor(None, lambda s=sheets[food_key]: pd.read_excel(excel_file, sheet_name=s).fillna(""))
+                df = await loop.run_in_executor(
+                    None,
+                    lambda s=sheets[food_key]: pd.read_excel(excel_file, sheet_name=s).astype(object).where(lambda d: d.notna(), ""),
+                )
                 rows = valid_rows(df.to_dict(orient="records"))
                 TABLE_CACHE["Где поесть"] = rows
                 logger.info("Кэш '%s': %d строк", food_key, len(rows))
 
             for key in ("Локации", "Маршруты", "События"):
                 if key in sheets:
-                    df = await loop.run_in_executor(None, lambda s=sheets[key]: pd.read_excel(excel_file, sheet_name=s).fillna(""))
+                    df = await loop.run_in_executor(
+                        None,
+                        lambda s=sheets[key]: pd.read_excel(excel_file, sheet_name=s).astype(object).where(lambda d: d.notna(), ""),
+                    )
                     rows = valid_rows(df.to_dict(orient="records"), require_date=(key == "События"))
                     TABLE_CACHE[key] = rows
                     logger.info("Кэш '%s': %d строк", key, len(rows))

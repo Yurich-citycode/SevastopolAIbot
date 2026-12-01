@@ -143,7 +143,7 @@ def kb_texts(markup):
 def load_cache():
     xf = pd.ExcelFile(XLSX)
     for key in ("Где поесть", "Локации", "Маршруты", "События"):
-        df = pd.read_excel(xf, sheet_name=key).fillna("")
+        df = pd.read_excel(xf, sheet_name=key).astype(object).where(lambda d: d.notna(), "")
         rows = bot.valid_rows(df.to_dict(orient="records"), require_date=(key == "События"))
         bot.TABLE_CACHE[key] = rows
 
@@ -627,7 +627,7 @@ with open(os.path.join(ROOT, "sevastopolaibot.py"), encoding="utf-8") as f:
 check("в sevastopolaibot.py нет токена вида 123456789:AAA…",
       not _re.search(r"\d{8,10}:AA[0-9A-Za-z_-]{30}", _source))
 check("в sevastopolaibot.py нет личного ADMIN_ID по умолчанию",
-      "6106999216" not in _source)
+      not _re.search(r"ADMIN_ID\s*=\s*\d{6,}", _source))
 check("python-dotenv подключён", "from dotenv import load_dotenv" in _source)
 
 if os.name == "posix":
