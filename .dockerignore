@@ -17,4 +17,6 @@ alive-maps-service/
 deploy/
 worker/
 public-version/
+SPLIT_REPOS.bat
+MAKE_SERVER_ZIP.bat
 Sevastopol AI Архив событий.xlsx
