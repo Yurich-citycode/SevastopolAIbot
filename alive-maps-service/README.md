@@ -305,19 +305,16 @@ Docker Desktop не запущен или не хватило WSL2. Открой
 * **Кэш маршрутов на диске** — сейчас он в памяти процесса (15 минут).
 * **Тесты в Docker** — см. ниже.
 
-## Что проверено
+## Что можно проверить без Docker
 
-Песочница, в которой писался код, без Docker, поэтому:
+Чтобы быстро прогнать сервис без поднятия контейнеров:
 
-* проверены все конфиги (`make check`: JSON стиля и TileServer, YAML compose и GraphHopper);
-* сборка зон прогнана на реальном формате OSM (синтетический `.osm` с парком,
-  бухтой, кафе и памятником) — полигоны, объединение буферов и подписи работают;
-* API прогнан через `fastapi.testclient` с подменённым GraphHopper:
-  `compare`, `route`, `strength=0`, валидация координат, отдача стиля и статики —
-  см. `scripts/04-smoke-test.py` (`make smoke`).
+* `make check` — проверяет JSON стиля и TileServer, YAML compose и GraphHopper, синтаксис Python;
+* `scripts/02-build-zones.py` — сборка зон из `.osm.pbf` (полигоны, буферы, подписи);
+* `make smoke` (`scripts/04-smoke-test.py`) — прогоняет API через `fastapi.testclient` с подменённым GraphHopper:
+  `compare`, `route`, `strength=0`, валидация координат, отдача стиля, картинки и статики.
 
-Сам `docker compose up` в песочнице не запускался — образы тянутся с Docker Hub
-и GHCR, а сборка GraphHopper требует доступа к GitHub Releases.
+Для полного запуска (`docker compose up`) нужен доступ к Docker Hub, GHCR и GitHub Releases.
 
 ---
 

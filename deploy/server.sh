@@ -62,11 +62,12 @@ else
   [ -f data/sevastopol.mbtiles ] || $DC --profile build run --rm planetiler || die "Planetiler не собрал тайлы"
   ok "тайлы собраны"
 
-  # мои точки из базы бота, если рядом есть python с pandas
-  if [ -f "$ROOT/Sevastopol AI База.xlsx" ] && command -v python3 >/dev/null 2>&1; then
-    python3 tools/export_pois.py --xlsx "$ROOT/Sevastopol AI База.xlsx" \
-      --out data/pois.geojson >/dev/null 2>&1 && ok "мои точки обновлены из базы" \
-      || warn "точки из базы не обновились (нет pandas) — остался прежний файл"
+  # мои точки из базы бота
+  if [ -f "$ROOT/Sevastopol AI База.xlsx" ]; then
+    docker run --rm -v "$ROOT:/work" -w /work python:3.12-slim \
+      sh -c 'pip install -q pandas openpyxl && python alive-maps-service/tools/export_pois.py --xlsx "Sevastopol AI База.xlsx" --out alive-maps-service/data/pois.geojson' \
+      >/dev/null 2>&1 && ok "мои точки обновлены из базы" \
+      || warn "точки из базы не обновились — остался прежний файл"
   fi
   cd "$ROOT"
 fi

@@ -29,11 +29,17 @@ curl -fsSL https://get.docker.com | sh
 ```bash
 git clone https://github.com/Yurich-citycode/SevastopolAIbot.git
 cd SevastopolAIbot
-python3 tools/setup_env.py      # спросит токен и Telegram ID, создаст .env
+python3 tools/setup_env.py      # спросит токен и Telegram ID, создаст .env с правами 600
 ```
 
-Мастера нет или хотите руками — `cp .env.example .env` и вписать `TG_TOKEN` и
-`ADMIN_ID`. Файл `.env` в git не попадает.
+Если репозиторий приватный — либо подключи SSH-ключ к GitHub, либо клонируй по
+токену (`git clone https://<PAT>@github.com/...`). Мастера нет или проще руками:
+`cp .env.example .env && chmod 600 .env` и вписать `TG_TOKEN` и `ADMIN_ID`.
+Файл `.env` в git не попадает.
+
+Если переносишь бота со старого места (компьютер, Colab, другой сервер), положи
+старый `bot_state.json` в `deploy/bot-state/bot_state.json` до запуска — все
+паспорта и XP подхватятся.
 
 ## 3. Запуск одной командой
 

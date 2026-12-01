@@ -131,7 +131,7 @@ def pick_admin(current):
             return current
         if answer.isdigit():
             return answer
-        say("  ⚠️ ADMIN_ID — это только цифры (например 6106999216). Оставляю прежний.")
+        say("  ⚠️ ADMIN_ID — это только цифры (например 123456789). Оставляю прежний.")
         return current
     say("Свой ADMIN_ID можно узнать у @userinfobot: нажми Start — он пришлёт число.")
     while True:
@@ -140,7 +140,7 @@ def pick_admin(current):
             return ""
         if answer.isdigit():
             return answer
-        say("  ⚠️ Нужны только цифры, например 6106999216")
+        say("  ⚠️ Нужны только цифры, например 123456789")
 
 
 def write_env(env, order, path):

@@ -20,3 +20,13 @@ venv/
 testwidgetsbot/token.txt
 testwidgetsbot/.passport.json
 testwidgetsbot/widget_preview.html
+
+# данные сервера и карты (собираются на месте)
+deploy/bot-state/
+alive-maps-service/data/*.pbf
+alive-maps-service/data/*.mbtiles
+alive-maps-service/data/zones.geojson
+alive-maps-service/data/fonts/
+alive-maps-service/data/graph-cache/
+alive-maps-service/cloudflared
+alive-maps-service/diagnostics.txt
