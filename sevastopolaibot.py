@@ -21,6 +21,7 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
+    BufferedInputFile,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -33,6 +34,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 
 import alive_map
+import city_intel
+import events_hub
 
 # ────────────────────── конфигурация ──────────────────────
 
@@ -87,7 +90,10 @@ STATE_FILE = env_str("STATE_FILE", "bot_state.json")
 
 TABLE_CACHE = {"Где поесть": [], "Локации": [], "Маршруты": [], "События": []}
 ANALYTICS_ROWS: list[dict] = []
+DAILY_STATS: dict = {}
+EVENTS_HUB: dict = events_hub.ensure_events_store({})
 SETTINGS: dict = {}  # то, что владелец меняет командами: seats_open, founders_open
+CHANNEL_ID = env_str("CHANNEL_ID", "@Sevastopol_AI")
 LAST_CACHE_UPDATE = None
 CACHE_LOCK = asyncio.Lock()
 
@@ -220,6 +226,8 @@ def save_state():
             "passports": {str(k): v for k, v in PASSPORTS.items()},
             "referrals": {str(k): v for k, v in REFERRALS.items()},
             "analytics": ANALYTICS_ROWS,
+            "daily_stats": DAILY_STATS,
+            "events_hub": EVENTS_HUB,
             "settings": SETTINGS,
         }
         tmp = STATE_FILE + ".tmp"
@@ -267,6 +275,7 @@ def migrate_passport(p: dict) -> dict:
     p.setdefault("source", None)  # первая метка src_… из /start (QR, пост, партнёр)
     p.setdefault("active_days", [])  # [YYYY-MM-DD] последние 60 дней с действиями — для антифарма рефералов
     p.setdefault("real_action_days", [])  # дни, где было что-то кроме кнопки меню
+    p.setdefault("cohort", "beta")  # метка волны (beta / alpha / public) для переноса без потерь
     p.setdefault("pd_notice_at", None)  # когда показали уведомление об обработке ПДн
     p.setdefault("created_at", datetime.now().isoformat())
     return p
@@ -279,7 +288,7 @@ def _normalize_passport(p) -> dict | None:
 
 
 def load_state():
-    global ANALYTICS_ROWS
+    global ANALYTICS_ROWS, DAILY_STATS, EVENTS_HUB
     try:
         if not os.path.exists(STATE_FILE):
             return
@@ -304,6 +313,15 @@ def load_state():
             SETTINGS.update(data["settings"])
         rows = data.get("analytics") or []
         ANALYTICS_ROWS = [r for r in rows if isinstance(r, dict) and "action" in r]
+        if isinstance(data.get("daily_stats"), dict):
+            DAILY_STATS.update(data["daily_stats"])
+        else:
+            city_intel.backfill_daily_from_rows(DAILY_STATS, ANALYTICS_ROWS)
+        if isinstance(data.get("events_hub"), dict):
+            EVENTS_HUB.update(data["events_hub"])
+        events_hub.ensure_events_store({"events_hub": EVENTS_HUB})
+        if CHANNEL_ID:
+            EVENTS_HUB["channel"] = CHANNEL_ID
         dups = fix_duplicate_passport_ids()
         if dups:
             logger.info("Исправлено совпадающих номеров паспортов: %d", dups)
@@ -355,11 +373,14 @@ def touch_activity(user_id, action: str):
 def log_action(user_id, username, action):
     try:
         touch_activity(user_id, action)
-        ANALYTICS_ROWS.append(
-            {"date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "user_id": user_id, "username": username or "", "action": action}
-        )
-        if len(ANALYTICS_ROWS) > 2500:
-            del ANALYTICS_ROWS[:-2000]
+        now_dt = datetime.now()
+        city_intel.record_daily_rollup(DAILY_STATS, user_id, action, ts=now_dt)
+        if not city_intel.is_sub_event(action):
+            ANALYTICS_ROWS.append(
+                {"date": now_dt.strftime("%Y-%m-%d %H:%M:%S"), "user_id": user_id, "username": username or "", "action": action}
+            )
+            if len(ANALYTICS_ROWS) > 2500:
+                del ANALYTICS_ROWS[:-2000]
         logger.info("LOG %s %s %s", user_id, username, action)
         save_state()
     except Exception as e:
@@ -638,6 +659,7 @@ def create_passport_if_not_exists(user):
             "username": user.username or "",
             "xp": 10,
             "passport_id": make_passport_id(user.id),
+            "cohort": SETTINGS.get("default_cohort", "beta"),
         }
     )
     _log_xp(passport, "PASSPORT_CREATED", 10)
@@ -1377,27 +1399,115 @@ def build_events_message(events):
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def create_event_carousel(events: list[dict], index: int):
+    """Интерактивная карточка события с афишей/фото, временем, ценой и прямой кнопкой покупки билетов."""
+    total = len(events)
+    ev = events[index % total]
+    title = ev.get("title") or pick(ev, "Название", default="Событие в Севастополе")
+    ev_date = ev.get("date") or pick(ev, "Дата")
+    ev_time = ev.get("time") or ""
+    place = ev.get("place") or pick(ev, "Место", default="Севастополь")
+    price = ev.get("price") or ""
+    cat = ev.get("category") or pick(ev, "Категория", default="Афиша")
+    desc = ev.get("description") or pick(ev, "Описание")
+    photo = ev.get("photo") or clean_url(pick(ev, "Ссылка на афишу"))
+    buy_url = clean_url(ev.get("buy_url") or pick(ev, "Купить"))
+
+    when_human = events_hub.format_human_date(str(ev_date)[:10], ev_time)
+    head_lines = [
+        f"🎭 <b>{esc(title)}</b>",
+        "",
+        f"📅 <b>Когда:</b> {esc(when_human)}",
+        f"📍 <b>Где:</b> {esc(place)}",
+    ]
+    if price:
+        head_lines.append(f"💳 <b>Вход:</b> {esc(price)}")
+    head_lines.append(f"🏷 <b>Формат:</b> {esc(cat)}")
+    head = "\n".join(head_lines) + "\n\n"
+
+    desc_prefix = "📝 <b>О событии:</b>\n"
+    if photo:
+        text = fit_caption(head, desc, desc_prefix)
+    else:
+        text = head + (desc_prefix + esc(desc) if desc else "")
+
+    kb_rows = []
+    if buy_url:
+        kb_rows.append([InlineKeyboardButton(text="🎟 Билеты / Запись", url=buy_url)])
+
+    share_text = f"🎭 Пойдём в Севастополе: {title}\n📅 {when_human} · 📍 {place}\n\nПолная афиша в гиде: https://t.me/SevastopolAiBot"
+    share_link = buy_url or "https://t.me/Sevastopol_AI"
+    share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
+    kb_rows.append([InlineKeyboardButton(text="⭐ Позвать друзей", url=share_url)])
+
+    if total > 1:
+        prev_idx = (index - 1) % total
+        next_idx = (index + 1) % total
+        kb_rows.append(
+            [
+                InlineKeyboardButton(text="⬅️", callback_data=f"ev_page_{prev_idx}"),
+                InlineKeyboardButton(text=f"📅 {index + 1} / {total}", callback_data="keep_calm"),
+                InlineKeyboardButton(text="➡️", callback_data=f"ev_page_{next_idx}"),
+            ]
+        )
+    kb_rows.append([InlineKeyboardButton(text="📋 Списком все ближайшие", callback_data="ev_list_all")])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")])
+    return text, InlineKeyboardMarkup(inline_keyboard=kb_rows), photo
+
+
 async def show_events_menu(call: types.CallbackQuery):
-    events_list = get_places_from_sheet("События")
-    current_date = datetime.now().date()
-    upcoming = []
-    for r in events_list:
-        d = parse_event_date(r.get("Дата"))
-        if d and d >= current_date:
-            upcoming.append((d, r))
-    upcoming.sort(key=lambda x: x[0])
-    upcoming = upcoming[:10]
+    sheet_events = get_places_from_sheet("События")
+    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, sheet_events)
     if not upcoming:
-        back_kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")]])
-        await edit_or_reply_text(call, "На ближайшие дни событий не найдено. Самое время устроить чилл! 🌅", back_kb)
+        back_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="📰 Анонсы в канале @Sevastopol_AI", url=NEWS_CHANNEL_URL)],
+                [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")],
+            ]
+        )
+        await edit_or_reply_text(call, "Свежая афиша обновляется! Загляни в наш канал или проверь чуть позже 🌅", back_kb)
         return
-    text, markup = build_events_message(upcoming)
+    text, markup, photo_ref = create_event_carousel(upcoming, 0)
+    await send_card(call, text, markup, photo_ref)
+    await call.answer()
+
+
+async def show_event_page(call: types.CallbackQuery, index: int):
+    sheet_events = get_places_from_sheet("События")
+    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, sheet_events)
+    if not upcoming:
+        await show_events_menu(call)
+        return
+    text, markup, photo_ref = create_event_carousel(upcoming, index)
+    await _send_carousel_page(call, text, markup, photo_ref)
+
+
+async def show_events_list_compact(call: types.CallbackQuery):
+    sheet_events = get_places_from_sheet("События")
+    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, sheet_events)[:10]
+    if not upcoming:
+        await show_events_menu(call)
+        return
+    pairs = []
+    for ev in upcoming:
+        d = parse_event_date(ev.get("date")) or datetime.now().date()
+        pairs.append(
+            (
+                d,
+                {
+                    "Название": ev.get("title", ""),
+                    "Место": f"{ev.get('place', 'Севастополь')} · {ev.get('time', '')}".strip(" ·"),
+                    "Описание": ev.get("price", "") or ev.get("description", ""),
+                    "Купить": ev.get("buy_url", ""),
+                },
+            )
+        )
+    text, markup = build_events_message(pairs)
     try:
         await call.message.delete()
     except Exception:
         pass
     await call.message.answer(text, reply_markup=markup, parse_mode="HTML")
-    await call.answer()
 
 
 # ────────────────────── локации / маршруты ──────────────────────
@@ -1793,6 +1903,7 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
                 await show_locations_menu(call)
 
     elif data.startswith("rnd_"):
+        log_action(call.from_user.id, call.from_user.username, "RANDOM_PICK")
         body = data[len("rnd_"):]
         if body.startswith("loc_"):
             await _random_carousel_location(call, state, body[len("loc_"):])
@@ -1819,7 +1930,10 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
             pass
 
     elif data.startswith("cat_") or data.startswith("back_to_cat_"):
-        await show_food_filter_menu(call, state, data.split("_")[-1])
+        cat_code = data.split("_")[-1]
+        if data.startswith("cat_"):
+            log_action(call.from_user.id, call.from_user.username, f"FOOD_CAT:{cat_code}")
+        await show_food_filter_menu(call, state, cat_code)
 
     elif data.startswith("filter_dist_"):
         await show_districts_menu(call, data.split("_", 2)[2])
@@ -1829,10 +1943,12 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data.startswith("subselect_"):
         parts = data.split("_", 2)
+        log_action(call.from_user.id, call.from_user.username, f"SUB_CAT:{parts[2]}")
         await show_subcategory_places(call, state, parts[1], parts[2])
 
     elif data.startswith("subdist_"):
         parts = data.split("_", 2)
+        log_action(call.from_user.id, call.from_user.username, f"DISTRICT:{parts[2]}")
         await show_district_places(call, state, parts[1], parts[2])
 
     elif data.startswith("filter_near_"):
@@ -1857,6 +1973,7 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data.startswith("foodnear_"):
         place_type, category, index = parse_foodnear(data)
+        log_action(call.from_user.id, call.from_user.username, "NEARBY_FOOD")
         award_activity_xp(call.from_user, "NEARBY_FOOD")
         await show_nearby_food(call, state, place_type, category, index)
 
@@ -1865,18 +1982,31 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         await show_food_page(call, state, parts[1], int(parts[-1]))
 
     elif data.startswith("locselect_"):
-        await show_location_category(call, state, data.split("_", 1)[1])
+        loc_cat = data.split("_", 1)[1]
+        log_action(call.from_user.id, call.from_user.username, f"LOC_CAT:{loc_cat}")
+        await show_location_category(call, state, loc_cat)
 
     elif data.startswith("loc_page_"):
         category, index = parse_cat_index(data)
         await show_location_page(call, state, category, index)
 
     elif data.startswith("rtselect_"):
-        await show_route_category(call, state, data.split("_", 1)[1])
+        rt_cat = data.split("_", 1)[1]
+        log_action(call.from_user.id, call.from_user.username, f"ROUTE_CAT:{rt_cat}")
+        await show_route_category(call, state, rt_cat)
 
     elif data.startswith("route_page_"):
         category, index = parse_cat_index(data)
         await show_route_page(call, state, category, index)
+
+    elif data.startswith("ev_page_"):
+        await show_event_page(call, int(data.split("_")[-1]))
+
+    elif data == "ev_list_all":
+        await show_events_list_compact(call)
+
+    elif data.startswith("evadm_"):
+        await handle_event_admin_callback(call)
 
 
 # ────────────────────── сообщения ──────────────────────
@@ -1951,34 +2081,114 @@ def build_passport_view(user_id: int):
 @dp.message(F.text == "🛂 City Passport")
 async def show_passport(message: types.Message):
     create_passport_if_not_exists(message.from_user)
+    log_action(message.from_user.id, message.from_user.username, "PASSPORT_OPEN")
     expire_memberships()
     text, markup = build_passport_view(message.from_user.id)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
-@dp.message(F.text == "/admin")
+def _build_snapshot() -> dict:
+    return city_intel.compute_snapshot(
+        passports=PASSPORTS,
+        referrals=REFERRALS,
+        analytics_rows=ANALYTICS_ROWS,
+        daily_stats=DAILY_STATS,
+        last_cache_update=LAST_CACHE_UPDATE,
+    )
+
+
+@dp.message(Command("admin"))
 async def admin_stats(message: types.Message):
     if not is_admin(message.from_user.id):
         return
-    unique_users = len({row.get("user_id") for row in ANALYTICS_ROWS if row.get("user_id")})
-    actions: dict[str, int] = {}
-    for row in ANALYTICS_ROWS:
-        a = str(row.get("action", "UNKNOWN"))
-        actions[a] = actions.get(a, 0) + 1
-    stats_text = (
-        f"📊 Статистика\n\n"
-        f"👥 Пользователей (действия): {unique_users}\n"
-        f"🛂 Паспортов создано: {len(PASSPORTS)}\n"
-        f"⚡ Действий: {len(ANALYTICS_ROWS)}\n"
+    snap = _build_snapshot()
+    await message.answer(city_intel.format_admin_dashboard(snap), parse_mode="HTML")
+
+
+@dp.message(Command("pulse"))
+async def cmd_pulse_card(message: types.Message):
+    """Вертикальный дашборд 01 / DAILY PULSE для публикации в ТГ / X / Инсту."""
+    if not is_admin(message.from_user.id):
+        return
+    snap = _build_snapshot()
+    loop = asyncio.get_running_loop()
+    png_bytes = await loop.run_in_executor(None, city_intel.render_daily_pulse_card, snap)
+    caption = (
+        f"🛰 <b>SEVASTOPOL AI // DAILY BOT PULSE</b>\n"
+        f"Срез: {snap['generated_at_msk']}\n\n"
+        f"• Действий: <b>{snap['total_actions']}</b> ({snap['avg_intensity']} на жителя)\n"
+        f"• Паспортов: <b>{snap['passports_count']}</b> · Конверсия в City Code: <b>{snap['club_conv']}%</b>"
     )
-    if LAST_CACHE_UPDATE:
-        stats_text += f"🔄 Кэш обновлён: {LAST_CACHE_UPDATE.strftime('%d.%m %H:%M')}\n"
-    stats_text += "\n"
-    if actions:
-        stats_text += "🔥 Популярность:\n\n"
-        for action, count in sorted(actions.items(), key=lambda x: x[1], reverse=True):
-            stats_text += f"{action}: {count}\n"
-    await message.answer(stats_text)
+    await message.answer_photo(
+        photo=BufferedInputFile(png_bytes, filename="sevastopol_ai_daily_pulse.png"),
+        caption=caption,
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("quant"))
+async def cmd_quant_card(message: types.Message):
+    """Широкоформатный терминал 04 / QUANT MATRIX + радар 03 / CITY DEMAND."""
+    if not is_admin(message.from_user.id):
+        return
+    snap = _build_snapshot()
+    loop = asyncio.get_running_loop()
+    quant_png = await loop.run_in_executor(None, city_intel.render_quant_matrix_card, snap)
+    radar_png = await loop.run_in_executor(None, city_intel.render_city_map_card, snap)
+    await message.answer_photo(
+        photo=BufferedInputFile(quant_png, filename="sevastopol_ai_quant_matrix.png"),
+        caption=f"📊 <b>04 / FEATURE & COHORT INTELLIGENCE MATRIX</b> ({snap['generated_at_msk']})",
+        parse_mode="HTML",
+    )
+    await message.answer_photo(
+        photo=BufferedInputFile(radar_png, filename="sevastopol_ai_city_radar.png"),
+        caption=f"🧭 <b>03 / CITY DEMAND TELEMETRY</b> ({snap['generated_at_msk']})",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("backup"))
+async def cmd_backup_export(message: types.Message):
+    """Мгновенно сохраняет состояние и присылает в личку JSON паспортов + готовую таблицу Excel/CSV."""
+    if not is_admin(message.from_user.id):
+        return
+    backup_state()
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+    csv_bytes = city_intel.export_passports_csv(PASSPORTS)
+    await message.answer_document(
+        document=BufferedInputFile(csv_bytes, filename=f"sevastopol_users_{stamp}.csv"),
+        caption=(
+            f"📋 <b>Реестр жителей ({len(PASSPORTS)} паспортов)</b>\n"
+            "Открывается в Excel / Google Таблицах: ID, номер паспорта, XP, когорта, очередь клуба."
+        ),
+        parse_mode="HTML",
+    )
+    if os.path.exists(STATE_FILE):
+        await message.answer_document(
+            document=FSInputFile(STATE_FILE, filename=f"bot_state_{stamp}.json"),
+            caption="💾 Полная резервная копия состояния (для переноса Бета → Альфа без единой потери).",
+        )
+
+
+@dp.message(Command("mark_cohort"))
+async def cmd_mark_cohort(message: types.Message):
+    """/mark_cohort alpha — помечает текущую волну пользователей и сохраняет всех ранних как beta."""
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    tag = (args[0] if args else "beta").strip().lower()[:24]
+    updated = 0
+    for p in PASSPORTS.values():
+        if not p.get("cohort"):
+            p["cohort"] = tag
+            updated += 1
+    SETTINGS["default_cohort"] = tag
+    save_state()
+    await message.answer(
+        f"✅ Текущая волна для новых жителей: <b>{esc(tag)}</b>.\n"
+        f"Существующие паспорта ({len(PASSPORTS)} шт.) зафиксированы в базе (обновлено без метки: {updated}).",
+        parse_mode="HTML",
+    )
 
 
 # ────────────────────── админ-команды экономики ──────────────────────
@@ -2470,23 +2680,31 @@ async def cmd_forget(message: types.Message):
     }[result])
 
 
-@dp.message(Command("backup"))
-async def cmd_backup(message: types.Message):
-    """/backup — прислать файл состояния владельцу (копия вне сервера)."""
-    if not is_admin(message.from_user.id):
-        return
-    path = backup_state()
-    if not path:
-        await message.answer("⚠️ Состояния ещё нет.")
-        return
-    await message.answer_document(FSInputFile(path), caption=f"Бэкап: {len(PASSPORTS)} паспортов")
-
-
 def admin_help() -> str:
     v = XP_VERIFIED_REWARDS
     return f"""🛠 Команды владельца
-/admin — статистика
-/sources — источники src_
+
+📊 Аналитика и бэкапы:
+/admin — человеческая сводка City Intelligence
+/pulse — карточка 01 / Daily Pulse (PNG)
+/quant — карточки 04 / Quant Matrix и 03 / City Radar (PNG)
+/backup — прислать JSON состояния + таблицу жителей (Excel/CSV)
+/mark_cohort beta|alpha — зафиксировать волну пользователей
+/sources — откуда пришли люди (метки src_)
+
+📅 События и автопостинг (@Sevastopol_AI):
+/afisha — панель событий и очереди канала
+/scan_events — собрать свежие анонсы из источников
+/queue — очередь автопостов в канал
+/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ — изменить время выхода поста
+/digest — готовый дайджест для ТГ + текст для Инсты
+/post_digest — сразу выпустить дайджест в @Sevastopol_AI
+/event_sources — список сайтов и ТГ-каналов парсера
+/add_source @канал_или_url — подключить новый источник
+/del_source номер — удалить источник
+(или просто перешли боту в личку любой пост с афишей!)
+
+🔑 Клуб и экономика паспортов:
 /seats [N] — сколько мест в клубе открыто (без N — показать)
 /founders on|off — открыть или закрыть «Основателей»
 /waitlist — лист ожидания клуба
@@ -2500,8 +2718,7 @@ def admin_help() -> str:
 /checkin user_id event_id — чекин на событии (+{v['EVENT_CHECKIN']})
 /partner_node user_id node_id — узел партнёра (+{v['PARTNER_NODE_CONNECTED']}, потом +{v['PARTNER_NODE_30D']} раз в 30 дней)
 /revoke_xp user_id amount причина — снять XP
-/forget user_id — удалить данные по просьбе человека
-/backup — прислать бэкап состояния"""
+/forget user_id — удалить данные по просьбе человека"""
 
 
 @dp.message(Command("help_admin"))
@@ -2667,9 +2884,369 @@ async def handle_user_location(message: types.Message, state: FSMContext):
     await send_message_card(message, text, markup, photo_url, reply_keyboard=main_reply_keyboard)
 
 
+# ────────────────────── СОБЫТИЯ: ПАРСЕР, МОДЕРАЦИЯ, АВТОПОСТИНГ (@Sevastopol_AI) ──────────────────────
+
+def _event_moderation_kb(ev_id: str, status: str = "pending") -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(text="⚡ В канал сейчас", callback_data=f"evadm_now_{ev_id}"),
+            InlineKeyboardButton(text="⏰ По расписанию + в бот", callback_data=f"evadm_sched_{ev_id}"),
+        ],
+        [
+            InlineKeyboardButton(text="🤖 Только в бота", callback_data=f"evadm_bot_{ev_id}"),
+            InlineKeyboardButton(text="🗑 Скрыть", callback_data=f"evadm_del_{ev_id}"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _send_moderation_card(chat_id: int, ev: dict):
+    preview = events_hub.build_moderation_preview(ev)
+    kb = _event_moderation_kb(ev["id"], ev.get("status", "pending"))
+    photo = ev.get("photo") or ""
+    if photo:
+        try:
+            await bot.send_photo(chat_id=chat_id, photo=photo, caption=preview[:1000], reply_markup=kb, parse_mode="HTML")
+            return
+        except Exception as e:
+            logger.warning("Превью события без фото (%s)", e)
+    await bot.send_message(chat_id=chat_id, text=preview, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+
+
+async def publish_event_to_channel(ev: dict) -> tuple[bool, str]:
+    """Публикует событие в @Sevastopol_AI с афишей и кнопками «🎟 Билеты» + «🧭 Открыть гид»."""
+    target_channel = EVENTS_HUB.get("channel") or CHANNEL_ID or "@Sevastopol_AI"
+    me = await bot.get_me()
+    bot_uname = me.username or "SevastopolAiBot"
+    post_html = events_hub.build_channel_post(ev, bot_username=bot_uname)
+
+    btn_rows = []
+    buy_url = clean_url(ev.get("buy_url") or "")
+    if buy_url:
+        btn_rows.append([InlineKeyboardButton(text="🎟 Билеты и подробности", url=buy_url)])
+    btn_rows.append([InlineKeyboardButton(text="🧭 Открыть гид Sevastopol AI", url=f"https://t.me/{bot_uname}?start=src_afisha")])
+    markup = InlineKeyboardMarkup(inline_keyboard=btn_rows)
+
+    photo = ev.get("photo") or ""
+    try:
+        if photo:
+            try:
+                await bot.send_photo(chat_id=target_channel, photo=photo, caption=post_html[:1020], reply_markup=markup, parse_mode="HTML")
+            except Exception:
+                await bot.send_message(chat_id=target_channel, text=post_html, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
+        else:
+            await bot.send_message(chat_id=target_channel, text=post_html, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as e:
+        return False, str(e)
+
+    ev["status"] = "posted"
+    ev["posted_at"] = events_hub.now_msk().strftime("%d.%m.%Y %H:%M")
+    save_state()
+    return True, target_channel
+
+
+async def handle_event_admin_callback(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("Только для администратора", show_alert=True)
+        return
+    parts = (call.data or "").split("_", 2)
+    if len(parts) < 3:
+        return
+    action, ev_id = parts[1], parts[2]
+    items = EVENTS_HUB.setdefault("items", {})
+    ev = items.get(ev_id)
+    if not ev:
+        await call.answer("Событие не найдено", show_alert=True)
+        return
+
+    if action == "now":
+        ok, info = await publish_event_to_channel(ev)
+        if ok:
+            note = f"✅ Опубликовано в {info} и добавлено в раздел «📅 События»!"
+        else:
+            note = f"⚠️ Не удалось отправить в канал ({info}). Проверь, что бот добавлен админом в {EVENTS_HUB.get('channel', '@Sevastopol_AI')}."
+            await call.message.answer(note)
+            return
+    elif action == "sched":
+        ev["status"] = "scheduled"
+        if not ev.get("publish_at"):
+            ev["publish_at"] = events_hub.default_publish_at(ev.get("date", ""), ev.get("time", ""))
+        save_state()
+        note = f"⏰ Поставлено в автопостинг на {ev['publish_at']} МСК + уже видно в боте!"
+    elif action == "bot":
+        ev["status"] = "bot_only"
+        save_state()
+        note = "🤖 Добавлено в афишу внутри бота (без отдельного поста в канал)."
+    elif action == "del":
+        ev["status"] = "rejected"
+        save_state()
+        note = "🗑 Событие скрыто."
+    else:
+        return
+
+    updated_preview = events_hub.build_moderation_preview(ev) + f"\n\n<b>{esc(note)}</b>"
+    try:
+        if call.message.photo:
+            await call.message.edit_caption(caption=updated_preview[:1020], reply_markup=None, parse_mode="HTML")
+        else:
+            await call.message.edit_text(text=updated_preview, reply_markup=None, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception:
+        await call.message.answer(note)
+
+
+@dp.message(Command("events_panel", "afisha"))
+async def cmd_events_panel(message: types.Message):
+    """Центр управления событиями, источниками и очередью автопостинга."""
+    if not is_admin(message.from_user.id):
+        return
+    items = EVENTS_HUB.get("items") or {}
+    pending = sum(1 for v in items.values() if v.get("status") == "pending")
+    sched = [v for v in items.values() if v.get("status") == "scheduled"]
+    active_bot = len(events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События")))
+    srcs = EVENTS_HUB.get("sources") or []
+    en_srcs = sum(1 for s in srcs if s.get("enabled", True))
+
+    lines = [
+        "🎛 <b>ЦЕНТР СОБЫТИЙ SEVASTOPOL AI</b>",
+        f"Канал автопостинга: <b>{esc(EVENTS_HUB.get('channel', '@Sevastopol_AI'))}</b>",
+        f"Последний обход источников: <b>{esc(EVENTS_HUB.get('last_scan_at') or 'ещё не запускался')}</b>",
+        "",
+        f"• 📅 Актуальных событий в боте: <b>{active_bot}</b>",
+        f"• ⏳ Ждут твоей кнопки: <b>{pending}</b>",
+        f"• ⏰ В очереди на автопост в канал: <b>{len(sched)}</b>",
+        f"• 📡 Подключено источников: <b>{en_srcs} из {len(srcs)}</b>",
+        "",
+        "<b>Быстрые команды:</b>",
+        "• /scan_events — собрать свежие анонсы прямо сейчас",
+        "• /queue — очередь запланированных постов (+ смена времени)",
+        "• /digest — готовый пост «Афиша выходных» для ТГ + текст для Инсты",
+        "• /event_sources — список сайтов и ТГ-каналов",
+        "• /add_source <code>@канал_или_ссылка</code> — добавить новый источник",
+        "",
+        "💡 <i>Чтобы добавить любое событие за 5 секунд — просто перешли сюда в личку любой пост с афишей!</i>",
+    ]
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("event_sources"))
+async def cmd_list_sources(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    srcs = EVENTS_HUB.setdefault("sources", [dict(x) for x in events_hub.DEFAULT_EVENT_SOURCES])
+    lines = ["📡 <b>Источники событий Севастополя:</b>", ""]
+    for idx, s in enumerate(srcs, 1):
+        flag = "✅" if s.get("enabled", True) else "⏸"
+        lines.append(f"{idx}. {flag} <b>{esc(s.get('title', ''))}</b>\n    <code>{esc(s.get('url', ''))}</code>")
+    lines += [
+        "",
+        "Добавить ТГ-канал или сайт: <code>/add_source @channel</code> или <code>/add_source https://...</code>",
+        "Удалить по номеру: <code>/del_source 3</code>",
+    ]
+    await message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+
+
+@dp.message(Command("add_source"))
+async def cmd_add_source(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if not args:
+        await message.answer("Укажи @канал или ссылку: <code>/add_source @sevastopol_channel</code>", parse_mode="HTML")
+        return
+    norm = events_hub.normalize_source_input(args[0])
+    if not norm:
+        await message.answer("⚠️ Не удалось распознать ссылку. Пришли @username канала или https:// адрес сайта.")
+        return
+    srcs = EVENTS_HUB.setdefault("sources", [])
+    if any(s.get("url") == norm["url"] for s in srcs):
+        await message.answer(f"ℹ️ Источник <code>{esc(norm['url'])}</code> уже есть в списке.", parse_mode="HTML")
+        return
+    srcs.append(norm)
+    save_state()
+    await message.answer(
+        f"✅ Источник добавлен: <b>{esc(norm['title'])}</b>\n<code>{esc(norm['url'])}</code>\n\nПроверить прямо сейчас: /scan_events",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("del_source"))
+async def cmd_del_source(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    idx = _arg_int(_cmd_args(message), 0)
+    srcs = EVENTS_HUB.get("sources") or []
+    if idx is None or idx < 1 or idx > len(srcs):
+        await message.answer("Формат: <code>/del_source номер</code> (номера — в /event_sources)", parse_mode="HTML")
+        return
+    removed = srcs.pop(idx - 1)
+    save_state()
+    await message.answer(f"🗑 Источник удалён: {esc(removed.get('title', ''))}", parse_mode="HTML")
+
+
+@dp.message(Command("scan_events"))
+async def cmd_scan_events(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    status_msg = await message.answer("🔎 Обхожу площадки и ТГ-каналы Севастополя...")
+    loop = asyncio.get_running_loop()
+    added, errors = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 10)
+    save_state()
+    err_note = f"\n<i>Пропущены (недоступны): {', '.join(errors[:3])}</i>" if errors else ""
+    if not added:
+        pending_list = [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "pending"][:5]
+        if pending_list:
+            await status_msg.edit_text(
+                f"Новых анонсов сверх уже собранных нет. Показываю ожидающие решения ({len(pending_list)}):{err_note}",
+                parse_mode="HTML",
+            )
+            for ev in pending_list:
+                await _send_moderation_card(message.chat.id, ev)
+        else:
+            await status_msg.edit_text(f"✅ Все свежие анонсы уже обработаны!{err_note}", parse_mode="HTML")
+        return
+
+    await status_msg.edit_text(f"🎉 Найдено новых событий: <b>{len(added)}</b>. Выбирай кнопками ниже:{err_note}", parse_mode="HTML")
+    for ev in added:
+        await _send_moderation_card(message.chat.id, ev)
+
+
+@dp.message(Command("queue"))
+async def cmd_events_queue(message: types.Message):
+    """Показывает очередь автопостинга в @Sevastopol_AI и позволяет менять время /set_pub."""
+    if not is_admin(message.from_user.id):
+        return
+    sched = sorted(
+        [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "scheduled"],
+        key=lambda x: x.get("publish_at", ""),
+    )
+    if not sched:
+        await message.answer("📭 Очередь автопостинга пуста. Запусти /scan_events или перешли боту любой анонс!")
+        return
+    lines = [f"⏰ <b>Очередь автопостинга в {esc(EVENTS_HUB.get('channel', '@Sevastopol_AI'))}:</b>", ""]
+    for ev in sched[:15]:
+        lines.append(
+            f"• <code>{esc(ev['id'])}</code> — выйдет <b>{esc(ev.get('publish_at', ''))} МСК</b>\n"
+            f"  🎭 {esc(ev.get('title', ''))} ({esc(ev.get('date', ''))} {esc(ev.get('time', ''))})"
+        )
+    lines += [
+        "",
+        "Изменить время выхода поста:",
+        "<code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code>",
+        "Пример: <code>/set_pub a1b2c3d4e5 2026-12-05 18:30</code>",
+    ]
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("set_pub"))
+async def cmd_set_pub_time(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if len(args) < 3:
+        await message.answer("Формат: <code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code>", parse_mode="HTML")
+        return
+    ev_id, d_part, t_part = args[0], args[1], args[2]
+    ev = (EVENTS_HUB.get("items") or {}).get(ev_id)
+    if not ev:
+        await message.answer("⚠️ Событие с таким ID не найдено.")
+        return
+    try:
+        dt = datetime.strptime(f"{d_part} {t_part}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        await message.answer("⚠️ Неверный формат даты. Пример: <code>2026-12-05 19:00</code>", parse_mode="HTML")
+        return
+    ev["publish_at"] = dt.strftime("%Y-%m-%d %H:%M")
+    ev["status"] = "scheduled"
+    save_state()
+    await message.answer(f"✅ Время выхода для «{esc(ev.get('title', ''))}» установлено на <b>{ev['publish_at']} МСК</b>.", parse_mode="HTML")
+
+
+@dp.message(Command("digest"))
+async def cmd_events_digest(message: types.Message):
+    """Генерирует готовую подборку ближайших событий: 1) пост для ТГ (с кнопкой публикации) и 2) текст для Instagram."""
+    if not is_admin(message.from_user.id):
+        return
+    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События"))
+    if not upcoming:
+        await message.answer("Пока нет одобренных предстоящих событий. Нажми /scan_events и отметь нужные галочкой!")
+        return
+    me = await bot.get_me()
+    tg_html, ig_plain = events_hub.build_weekend_digest(upcoming, bot_username=me.username or "SevastopolAiBot")
+    await message.answer("📢 <b>Готовый дайджест для Telegram-канала @Sevastopol_AI:</b>\n\n" + tg_html, parse_mode="HTML", disable_web_page_preview=True)
+    await message.answer("📸 <b>Готовый текст для Instagram (Reels / Карусель):</b>\n\n" + esc(ig_plain), parse_mode="HTML")
+
+
+@dp.message(Command("post_digest"))
+async def cmd_post_digest_now(message: types.Message):
+    """Сразу отправляет дайджест ближайших событий в @Sevastopol_AI."""
+    if not is_admin(message.from_user.id):
+        return
+    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События"))
+    if not upcoming:
+        await message.answer("Сначала одобри хотя бы пару событий через /scan_events.")
+        return
+    target_channel = EVENTS_HUB.get("channel") or CHANNEL_ID or "@Sevastopol_AI"
+    me = await bot.get_me()
+    bot_uname = me.username or "SevastopolAiBot"
+    tg_html, _ = events_hub.build_weekend_digest(upcoming, bot_username=bot_uname)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🧭 Вся афиша и места рядом — в боте", url=f"https://t.me/{bot_uname}?start=src_digest")]]
+    )
+    try:
+        await bot.send_message(chat_id=target_channel, text=tg_html, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        await message.answer(f"✅ Подборка опубликована в {target_channel}!")
+    except Exception as e:
+        await message.answer(f"⚠️ Не удалось отправить в {target_channel}: {e}")
+
+
+async def events_autopilot_loop():
+    """Фоновый пилот: раз в минуту проверяет расписание постов в @Sevastopol_AI и раз в 4 часа тихо собирает новые афиши."""
+    await asyncio.sleep(25)
+    last_auto_scan = 0.0
+    while True:
+        try:
+            # 1) Выпускаем запланированные анонсы по дате и времени МСК
+            due = events_hub.due_scheduled_events(EVENTS_HUB)
+            for ev in due:
+                ok, info = await publish_event_to_channel(ev)
+                if ok and ADMIN_ID:
+                    try:
+                        await bot.send_message(ADMIN_ID, f"🚀 Автопост вышел в {info}: <b>{esc(ev.get('title', ''))}</b>", parse_mode="HTML")
+                    except Exception:
+                        pass
+                elif not ok:
+                    logger.warning("Автопост %s отложен (%s)", ev.get("id"), info)
+                    # Сдвигаем попытку на 30 минут, чтобы не спамить каждую минуту при ошибке прав
+                    ev["publish_at"] = (events_hub.now_msk() + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M")
+                    save_state()
+
+            # 2) Раз в 4 часа собираем свежие события и шлём новые карточки админу в личку
+            now_ts = asyncio.get_running_loop().time()
+            if now_ts - last_auto_scan >= 4 * 3600:
+                last_auto_scan = now_ts
+                loop = asyncio.get_running_loop()
+                added, _ = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 6)
+                if added:
+                    save_state()
+                    if ADMIN_ID:
+                        try:
+                            await bot.send_message(
+                                ADMIN_ID,
+                                f"📡 Парсер нашёл новые события в Севастополе (<b>{len(added)}</b>):",
+                                parse_mode="HTML",
+                            )
+                            for ev in added:
+                                await _send_moderation_card(ADMIN_ID, ev)
+                        except Exception as e:
+                            logger.warning("Не удалось отправить новые события админу: %s", e)
+        except Exception as e:
+            logger.error("Ошибка в events_autopilot_loop: %s", e)
+        await asyncio.sleep(60)
+
+
 @dp.message()
 async def fallback_message(message: types.Message, state: FSMContext):
-    text = (message.text or "").strip()
+    text = (message.text or message.caption or "").strip()
     if text.startswith(SUGGEST_WEB_PREFIX):
         user = message.from_user
         create_passport_if_not_exists(user)
@@ -2688,6 +3265,18 @@ async def fallback_message(message: types.Message, state: FSMContext):
             f"Если место примут — +{XP_VERIFIED_REWARDS['PLACE_ACCEPTED']} XP в паспорт."
         )
         return
+
+    # Если владелец бота переслал пост или кинул анонс с фото/текстом в личку — сразу делаем карточку события!
+    if is_admin(message.from_user.id) and (message.forward_origin or message.photo or len(text) >= 35):
+        ents = (message.entities or []) + (message.caption_entities or [])
+        ent_urls = [e.url for e in ents if getattr(e, "url", None)]
+        photo_id = message.photo[-1].file_id if message.photo else ""
+        ev = events_hub.parse_Event_from_forwarded(text, entities_urls=ent_urls, photo_file_id=photo_id)
+        EVENTS_HUB.setdefault("items", {})[ev["id"]] = ev
+        save_state()
+        await _send_moderation_card(message.chat.id, ev)
+        return
+
     await message.answer("Я понимаю только кнопки 🙂 Нажми «🏠 Главное меню» ниже — и покажу город.", reply_markup=get_main_inline_kb())
 
 
@@ -2729,9 +3318,10 @@ async def main():
         logger.warning("Не удалось загрузить таблицу при старте: %s", e)
         logger.info("Бот стартует, кэш обновится в фоне")
 
-    global cache_task, maintenance_task
+    global cache_task, maintenance_task, autopilot_task
     cache_task = asyncio.create_task(update_sheets_cache())
     maintenance_task = asyncio.create_task(daily_maintenance())
+    autopilot_task = asyncio.create_task(events_autopilot_loop())
     logger.info("Удаляю вебхуки и запускаю бота...")
     try:
         await bot.delete_webhook(drop_pending_updates=True)

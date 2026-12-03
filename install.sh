@@ -39,7 +39,7 @@ say "1/5 Python и пакеты системы"
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq || true
-  apt-get install -y -qq python3 python3-venv python3-pip ca-certificates >/dev/null
+  apt-get install -y -qq python3 python3-venv python3-pip ca-certificates fonts-dejavu-core >/dev/null
 fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "Нужен Python 3.10 или новее."
 
