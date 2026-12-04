@@ -1139,7 +1139,7 @@ def fit_caption(head: str, description: str, desc_prefix: str) -> str:
 
 # ────────────────────── карусели ──────────────────────
 
-def create_carousel_card(places, index: int, category_key: str):
+def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Заведение не найдено", None, None
     item = places[index]
@@ -1205,7 +1205,8 @@ def create_carousel_card(places, index: int, category_key: str):
     share_link = yandex_maps_url(coords) if coords else "https://t.me"
     share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
     inline_keyboard.append([InlineKeyboardButton(text="⭐ Сохранить / Скинуть другу", url=share_url)])
-    if _admins_only_ui:
+    # кнопка «Карточка для поста» — только владельцам, жители её не видят
+    if is_admin(user_id):
         inline_keyboard.append([InlineKeyboardButton(text="🎨 Карточка для поста", callback_data=f"artmake|{category_key}|{index}")])
 
     prev_index = (index - 1) % total
@@ -1732,7 +1733,7 @@ async def show_district_places(call: types.CallbackQuery, state: FSMContext, cat
         await call.answer("В этом районе нет заведений!", show_alert=True)
         return
     await state.update_data(filtered_places=filtered, current_category=category)
-    text, markup, photo_url = create_carousel_card(filtered, 0, category)
+    text, markup, photo_url = create_carousel_card(filtered, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1761,7 +1762,7 @@ async def show_subcategory_places(call: types.CallbackQuery, state: FSMContext, 
         await call.answer("В этой подкатегории пока пусто 😔", show_alert=True)
         return
     await state.update_data(filtered_places=filtered, current_category=category)
-    text, markup, photo_url = create_carousel_card(filtered, 0, category)
+    text, markup, photo_url = create_carousel_card(filtered, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1790,7 +1791,7 @@ async def show_all_places(call: types.CallbackQuery, state: FSMContext, category
         await call.answer("Ничего не найдено 😔", show_alert=True)
         return
     await state.update_data(filtered_places=places, current_category=category)
-    text, markup, photo_url = create_carousel_card(places, 0, category)
+    text, markup, photo_url = create_carousel_card(places, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1805,7 +1806,7 @@ async def show_food_page(call: types.CallbackQuery, state: FSMContext, category:
     if not places:
         await call.answer("Список пуст, выбери категорию заново 😔", show_alert=True)
         return
-    text, markup, photo_url = create_carousel_card(places, index, category)
+    text, markup, photo_url = create_carousel_card(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
@@ -1864,7 +1865,7 @@ async def show_nearby_food(call: types.CallbackQuery, state: FSMContext, place_t
         nearfood_category=category,
         nearfood_index=index,
     )
-    text, markup, photo_url = create_carousel_card(nearest, 0, "nearfood")
+    text, markup, photo_url = create_carousel_card(nearest, 0, "nearfood", call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1880,7 +1881,7 @@ async def _random_carousel_food(call: types.CallbackQuery, state: FSMContext, ca
         await call.answer("Список пуст, выбери категорию заново 😔", show_alert=True)
         return
     index = random.randint(0, len(places) - 1)
-    text, markup, photo_url = create_carousel_card(places, index, category)
+    text, markup, photo_url = create_carousel_card(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
@@ -3037,8 +3038,9 @@ async def cmd_guide(message: types.Message):
         "<b>📘 Как вести базу</b>\n\n"
         "<b>Заполняем только мы с Вадиком.</b> Жители присылают идеи через форму «Предложить место», "
         "мы проверяем и вписываем строку сами.\n\n"
-        "<b>Одна строка = одно место.</b> Если у кофейни 8 адресов — это одна строка, "
-        "все адреса через «·» в колонке Адрес. Иначе в карусели она идёт 8 раз подряд.\n\n"
+        "<b>Сеть = много строк, по одной на точку.</b> У «Т.Д.» 29 адресов — это 29 строк, "
+        "и это правильно: человек ищет ближайшую точку, бот считает расстояние до каждой.\n"
+        "Повтор — только когда совпадают и название, и адрес.\n\n"
         "<b>Обязательные поля:</b>\n"
         "• место: Категория, Название, Описание, Адрес, Район, Координаты, Фото, Время\n"
         "• локация: Категория, Название, Описание, Ориентир, Координаты, Фото\n"
@@ -3162,16 +3164,12 @@ async def cmd_what_to_add(message: types.Message):
 
 @dp.message(Command("check_base"))
 async def cmd_check_base(message: types.Message):
-    """/check_base — проверка таблицы: пустые строки, дубли, места без адреса."""
+    """/check_base — проверка таблицы: пустые строки, места без адреса и фото, настоящие повторы."""
     if not is_admin(message.from_user.id):
         return
     await message.answer("Считаю… 🔎")
     report = db_health.audit_all(all_sheets_raw(), DB_ARCHIVE)
     await message.answer(db_health.format_audit(report)[:4000], parse_mode="HTML")
-
-
-def _admins_only_ui(user_id) -> bool:
-    return is_admin(user_id)
 
 
 async def handle_art_make(call: types.CallbackQuery, data: str):
@@ -3726,7 +3724,7 @@ def admin_help() -> str:
 /guide — как вести базу и что делать каждую неделю
 /base — карта базы: сколько строк и что заполнено
 /what_to_add — что добавить в первую очередь
-/check_base — пустые строки, дубли, места без адреса
+/check_base — пустые строки, места без адреса, настоящие повторы
 /archive Название — убрать место из выдачи (таблица не меняется)
 /unarchive Название — вернуть обратно
 /archived — что сейчас убрано
@@ -3977,7 +3975,7 @@ async def handle_user_location(message: types.Message, state: FSMContext):
     award_activity_xp(message.from_user, "GEO_FIND")
     await message.answer("Секунду, ищу ближайшие...", reply_markup=ReplyKeyboardRemove())
     await state.update_data(filtered_places=places_with_distance, current_category=category)
-    text, markup, photo_url = create_carousel_card(places_with_distance, 0, category)
+    text, markup, photo_url = create_carousel_card(places_with_distance, 0, category, message.from_user.id)
     await send_message_card(message, text, markup, photo_url, reply_keyboard=main_reply_keyboard)
 
 
