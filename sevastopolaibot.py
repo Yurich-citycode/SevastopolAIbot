@@ -2348,27 +2348,6 @@ async def cmd_backup_export(message: types.Message):
         )
 
 
-@dp.message(Command("mark_cohort"))
-async def cmd_mark_cohort(message: types.Message):
-    """/mark_cohort alpha — помечает текущую волну пользователей и сохраняет всех ранних как beta."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    tag = (args[0] if args else "beta").strip().lower()[:24]
-    updated = 0
-    for p in PASSPORTS.values():
-        if not p.get("cohort"):
-            p["cohort"] = tag
-            updated += 1
-    SETTINGS["default_cohort"] = tag
-    save_state()
-    await message.answer(
-        f"✅ Текущая волна для новых жителей: <b>{esc(tag)}</b>.\n"
-        f"Существующие паспорта ({len(PASSPORTS)} шт.) зафиксированы в базе (обновлено без метки: {updated}).",
-        parse_mode="HTML",
-    )
-
-
 # ────────────────────── админ-команды экономики ──────────────────────
 
 def _cmd_args(message: types.Message) -> list[str]:
@@ -2380,41 +2359,6 @@ def _arg_int(args: list[str], index: int):
         return int(args[index])
     except (IndexError, ValueError):
         return None
-
-
-@dp.message(Command("grant_place", "xp_place"))
-async def cmd_grant_place(message: types.Message):
-    """/xp_place user_id (старое имя /grant_place) — принятое место после модерации (+100 XP)."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    if uid is None:
-        await message.answer("Формат: /grant_place user_id")
-        return
-    amount = award_verified_xp(uid, "PLACE_ACCEPTED", actor="admin")
-    if amount:
-        await message.answer(f"✅ Место принято: +{amount} XP пользователю {uid}")
-    else:
-        await message.answer(f"⚠️ Не начислено. Есть ли паспорт у {uid}?")
-
-
-@dp.message(Command("checkin"))
-async def cmd_checkin(message: types.Message):
-    """/checkin user_id event_id — чекин хостом на событии (+100 XP, 1/событие)."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    event_id = args[1] if len(args) > 1 else ""
-    if uid is None or not event_id:
-        await message.answer("Формат: /checkin user_id event_id")
-        return
-    amount = award_verified_xp(uid, "EVENT_CHECKIN", actor="admin", meta={"event_id": event_id})
-    if amount:
-        await message.answer(f"✅ Чекин {event_id}: +{amount} XP пользователю {uid}")
-    else:
-        await message.answer("⚠️ Не начислено: чекин уже был или паспорта нет.")
 
 
 async def _simple_verified(message: types.Message, action: str, label: str):
@@ -2431,30 +2375,12 @@ async def _simple_verified(message: types.Message, action: str, label: str):
         await message.answer(f"⚠️ Не начислено: дневной лимит или нет паспорта {uid}.")
 
 
-@dp.message(Command("xp_route"))
-async def cmd_xp_route(message: types.Message):
-    """/xp_route user_id — принятый маршрут (+150 XP)."""
-    await _simple_verified(message, "ROUTE_ACCEPTED", "Маршрут принят")
-
-
-@dp.message(Command("xp_fix"))
-async def cmd_xp_fix(message: types.Message):
-    """/xp_fix user_id — принятая правка фото/координат (+15 XP, max 3/день)."""
-    await _simple_verified(message, "PLACE_FIX_ACCEPTED", "Правка принята")
-
-
-@dp.message(Command("xp_review"))
-async def cmd_xp_review(message: types.Message):
-    """/xp_review user_id — отзыв с фактом (+15 XP, max 2/день)."""
-    await _simple_verified(message, "REVIEW_ACCEPTED", "Отзыв принят")
-
-
-CLUB_SEATS_OPEN = env_int("CLUB_SEATS_OPEN", 0) or 0  # стартовое число мест; дальше меняется командой /seats
-CLUB_FOUNDERS_OPEN = bool(env_int("CLUB_FOUNDERS_OPEN", 0))  # стартовое; дальше /founders on|off
+CLUB_SEATS_OPEN = env_int("CLUB_SEATS_OPEN", 0) or 0  # из настроек сервера
+CLUB_FOUNDERS_OPEN = bool(env_int("CLUB_FOUNDERS_OPEN", 0))  # из настроек сервера
 
 
 def club_seats() -> int:
-    """Сколько мест открыто: то, что владелец поставил командой /seats, иначе из настроек."""
+    """Сколько мест открыто: из настроек сервера."""
     v = SETTINGS.get("seats_open")
     return int(v) if v is not None else CLUB_SEATS_OPEN
 MEMBER_PLANS = {"basic": 365, "founder": 365}
@@ -2473,57 +2399,6 @@ def reward_paid_referral(referrer_id: int) -> tuple[int, bool]:
     return amount, extended
 
 
-@dp.message(Command("paid"))
-async def cmd_paid(message: types.Message):
-    """/paid user_id basic|founder [referrer_id] — оплата годового членства (+365 дней)."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    plan = (args[1] if len(args) > 1 else "").lower()
-    ref_id = _arg_int(args, 2)
-    if uid is None or plan not in MEMBER_PLANS:
-        await message.answer("Формат: /paid user_id basic|founder [referrer_id]")
-        return
-    if uid not in PASSPORTS:
-        await message.answer(f"⚠️ Паспорт {uid} не найден: человек должен нажать /start в боте.")
-        return
-    was_member = is_member_active(uid)
-    set_member(uid, MEMBER_PLANS[plan], source="paid")
-    if PASSPORTS[uid].get("member_plan") != "founder":  # Основатель остаётся Основателем
-        PASSPORTS[uid]["member_plan"] = plan
-    PASSPORTS[uid]["club_applied_at"] = None  # из листа ожидания вышел
-    PASSPORTS[uid].pop("seat_offered_at", None)
-    save_state()
-    p = PASSPORTS[uid]
-    lines = [f"✅ {uid}: {plan}, членство до {p['member_until'][:10]}"]
-    if ref_id is not None and ref_id != uid and not was_member:
-        amount, extended = reward_paid_referral(ref_id)
-        lines.append(
-            f"🔗 Реферер {ref_id}: +{amount} XP" + (", +30 дней членства" if extended else "")
-            if amount else f"🔗 Реферер {ref_id}: лимит 6/год или нет паспорта — без бонуса"
-        )
-    if club_seats() and active_members_count() > club_seats():
-        lines.append(f"⚠️ Участников {active_members_count()} > открытых мест {club_seats()}. Добавь места: /seats N")
-    await message.answer("\n".join(lines))
-
-
-@dp.message(Command("ref_paid"))
-async def cmd_ref_paid(message: types.Message):
-    """/ref_paid referrer_id — вручную: приглашённый оплатил (+120 XP, +30 дней участнику)."""
-    if not is_admin(message.from_user.id):
-        return
-    ref_id = _arg_int(_cmd_args(message), 0)
-    if ref_id is None:
-        await message.answer("Формат: /ref_paid referrer_id")
-        return
-    amount, extended = reward_paid_referral(ref_id)
-    if amount:
-        await message.answer(f"✅ {ref_id}: +{amount} XP" + (", +30 дней членства" if extended else ""))
-    else:
-        await message.answer("⚠️ Не начислено: лимит 6 за год или нет паспорта.")
-
-
 def sources_report() -> str:
     stats: dict[str, list[int]] = {}
     for uid, p in PASSPORTS.items():
@@ -2539,14 +2414,6 @@ def sources_report() -> str:
         lines.append(f"{src}: {n} · {active} · {members}")
     lines += ["", "Ссылка с меткой: https://t.me/SevastopolAIBot?start=src_метка (латиница, цифры, - и _)"]
     return "\n".join(lines)
-
-
-@dp.message(Command("sources"))
-async def cmd_sources(message: types.Message):
-    """/sources — откуда пришли люди: QR, посты, партнёры (метки src_)."""
-    if not is_admin(message.from_user.id):
-        return
-    await message.answer(sources_report(), disable_web_page_preview=True)
 
 
 # ────────────────────── клуб: условия и лист ожидания ──────────────────────
@@ -2654,7 +2521,7 @@ def club_join(user) -> str:
         save_state()
         name = passport.get("name") or "Гость"
         uname = f" @{passport['username']}" if passport.get("username") else ""
-        _notify_admin(f"✋ Заявка в City Code: {name}{uname} (id {user.id}), XP {passport['xp']}. Очередь: /waitlist")
+        _notify_admin(f"✋ Заявка в City Code: {name}{uname} (id {user.id}), XP {passport['xp']}")
     pos = waitlist_position(user.id)
     if seats_free():
         return f"✅ Заявка принята (место {pos} в очереди). Владелец напишет тебе и пришлёт оплату."
@@ -2672,16 +2539,7 @@ def waitlist_report() -> str:
         lines.append(f"{i}. {p.get('name') or 'Гость'}{uname} · id {uid} · {p.get('xp', 0)} XP · {str(p['club_applied_at'])[:10]}")
     if len(queue) > 50:
         lines.append(f"… и ещё {len(queue) - 50}")
-    lines += ["", "Оплатил → /paid user_id basic|founder"]
     return "\n".join(lines)
-
-
-@dp.message(Command("club"))
-async def cmd_club(message: types.Message):
-    create_passport_if_not_exists(message.from_user)
-    log_action(message.from_user.id, message.from_user.username, "CLUB_INFO")
-    text, markup = build_club_view(message.from_user.id)
-    await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
 def offer_seats() -> list[int]:
@@ -2706,43 +2564,6 @@ def offer_seats() -> list[int]:
     if offered:
         save_state()
     return offered
-
-
-@dp.message(Command("seats"))
-async def cmd_seats(message: types.Message):
-    """/seats N — сколько мест открыто (вместо правки .env и перезапуска)."""
-    if not is_admin(message.from_user.id):
-        return
-    n = _arg_int(_cmd_args(message), 0)
-    if n is not None:
-        SETTINGS["seats_open"] = max(0, n)
-        save_state()
-    offered = offer_seats() if n is not None else []
-    lines = [f"🔑 Открыто мест: {club_seats()} · участников: {active_members_count()} · свободно: {seats_free()} · ждут: {len(waitlist_queue())}"]
-    if offered:
-        lines.append("Написал из листа ожидания: " + ", ".join(str(u) for u in offered) + ". Пришли им оплату, потом /paid.")
-    if n is None:
-        lines.append("Поменять: /seats 45")
-    await message.answer("\n".join(lines))
-
-
-@dp.message(Command("founders"))
-async def cmd_founders(message: types.Message):
-    """/founders on|off — открыть или закрыть продажу «Основателей»."""
-    if not is_admin(message.from_user.id):
-        return
-    arg = (_cmd_args(message) or [""])[0].lower()
-    if arg in ("on", "off"):
-        SETTINGS["founders_open"] = arg == "on"
-        save_state()
-    await message.answer(f"«Основатели»: {'открыты' if founders_open() else 'закрыты'}. Поменять: /founders on или /founders off")
-
-
-@dp.message(Command("waitlist"))
-async def cmd_waitlist(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    await message.answer(waitlist_report())
 
 
 # ────────────────────── данные: срок хранения, удаление, бэкап ──────────────────────
@@ -3096,20 +2917,10 @@ def _admin_list_text() -> str:
     lines += [
         "",
         "<code>/add_owner ID</code> — сделать владельцем",
-        "<code>/add_admin ID</code> — сделать админом",
-        "<code>/del_admin ID</code> — убрать из доступа",
         "",
         "Свой ID человек видит командой /whoami.",
     ]
     return "\n".join(lines)
-
-
-@dp.message(Command("admins"))
-async def cmd_admins(message: types.Message):
-    """/admins — кто сейчас админ."""
-    if not is_admin(message.from_user.id):
-        return
-    await message.answer(_admin_list_text(), parse_mode="HTML")
 
 
 def _resolve_target_id(message: types.Message, args: list[str]):
@@ -3176,105 +2987,8 @@ async def cmd_add_owner(message: types.Message):
         await _safe_send(
             target,
             "👑 Тебе выдали полные права владельца в боте Sevastopol AI.\n"
-            "Проверь: /whoami, /admins",
+            "Проверь: /whoami",
         )
-
-
-@dp.message(Command("add_admin"))
-async def cmd_add_admin(message: types.Message):
-    """/add_admin ID — добавить админа (можно ответом на сообщение человека)."""
-    if not is_owner(message.from_user.id):
-        await message.answer("Менять админов может только владелец.")
-        return
-
-    args = _cmd_args(message)
-    target = _resolve_target_id(message, args)
-    if target is None:
-        await message.answer(
-            "Формат: <code>/add_admin 123456789</code>\n"
-            "Или ответь на сообщение человека командой /add_admin.\n"
-            "Свой ID человек видит командой /whoami.",
-            parse_mode="HTML",
-        )
-        return
-
-    if target in all_admin_ids():
-        await message.answer(f"Этот ID уже админ: <code>{target}</code>", parse_mode="HTML")
-        return
-
-    extra = [int(x) for x in (SETTINGS.get("extra_admins") or []) if str(x).isdigit()]
-    extra.append(int(target))
-    SETTINGS["extra_admins"] = extra
-    save_state()
-
-    passport = PASSPORTS.get(int(target)) or {}
-    who = f"@{passport['username']}" if passport.get("username") else str(target)
-    await message.answer(
-        f"✅ Добавил админа: <b>{esc(who)}</b> (<code>{target}</code>)\n\n" + _admin_list_text(),
-        parse_mode="HTML",
-    )
-    if int(target) != int(message.from_user.id):
-        await _safe_send(
-            int(target),
-            "🛠 Тебе выдали права админа в боте Sevastopol AI.\n"
-            "Проверь: /admins, /admin",
-        )
-
-
-@dp.message(Command("del_admin"))
-async def cmd_del_admin(message: types.Message):
-    """/del_admin ID — убрать админа, которого добавили в боте."""
-    if not is_owner(message.from_user.id):
-        await message.answer("Менять админов может только владелец.")
-        return
-
-    target = _arg_int(_cmd_args(message), 0)
-    if target is None and message.reply_to_message and message.reply_to_message.from_user:
-        target = message.reply_to_message.from_user.id
-    if target is None:
-        await message.answer("Формат: <code>/del_admin 123456789</code>", parse_mode="HTML")
-        return
-
-    if target in OWNER_IDS:
-        await message.answer(
-            f"<code>{target}</code> прописан владельцем в настройках сервера.\n"
-            "Убери его из OWNER_IDS и перезапусти бота.",
-            parse_mode="HTML",
-        )
-        return
-
-    extra_owners = [int(x) for x in (SETTINGS.get("extra_owners") or []) if str(x).isdigit()]
-    if target in extra_owners:
-        if target == message.from_user.id:
-            await message.answer("Себя убрать нельзя — попроси второго владельца.")
-            return
-        SETTINGS["extra_owners"] = [x for x in extra_owners if x != target]
-        save_state()
-        await message.answer(
-            f"🗑 <code>{target}</code> больше не владелец.\n\n" + _admin_list_text(),
-            parse_mode="HTML",
-        )
-        return
-
-    if target in ADMIN_IDS:
-        await message.answer(
-            f"<code>{target}</code> прописан в настройках сервера (ADMIN_IDS).\n"
-            "Убери его там и перезапусти бота.",
-            parse_mode="HTML",
-        )
-        return
-
-    extra = [int(x) for x in (SETTINGS.get("extra_admins") or []) if str(x).isdigit()]
-    if target not in extra:
-        await message.answer(f"<code>{target}</code> и так не админ.", parse_mode="HTML")
-        return
-
-    SETTINGS["extra_admins"] = [x for x in extra if x != target]
-    save_state()
-    await message.answer(
-        f"🗑 Убрал админа: <code>{target}</code>\n\n" + _admin_list_text(),
-        parse_mode="HTML",
-    )
 
 
 @dp.message(Command("forget"))
@@ -3321,13 +3035,10 @@ def admin_section_text(section: str) -> str:
     if section == "events":
         return (
             "📅 <b>События</b>\n\n"
-            "<code>/afisha</code> — панель афиши и очереди канала\n"
+            "<code>/afisha</code> — цифры и кнопки\n"
             "<code>/scan_events</code> — собрать свежие анонсы\n"
-            "<code>/queue</code> — что уйдёт в канал\n"
-            "<code>/digest</code> — пост «Афиша выходных»\n"
-            "<code>/post_digest</code> — выпустить дайджест сейчас\n"
-            "<code>/event_sources</code> — источники парсера\n\n"
-            "<i>Или просто перешли боту пост с афишей — сделаю карточку.</i>"
+            "<code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code> — время выхода поста\n\n"
+            "<i>Или перешли боту пост с афишей — сделаю карточку.</i>"
         )
     if section == "base":
         return (
@@ -3341,121 +3052,33 @@ def admin_section_text(section: str) -> str:
         return (
             "👥 <b>Люди и доступ</b>\n\n"
             "<code>/whoami</code> — мой ID и роль\n"
-            "<code>/admins</code> — кто владелец, кто админ\n"
-            "<code>/add_owner ID</code> · <code>/add_admin ID</code> · <code>/del_admin ID</code>\n"
-            "<code>/waitlist</code> — лист ожидания\n"
-            "<code>/seats</code> · <code>/founders on|off</code>\n"
-            "<code>/backup</code> — выгрузка данных\n"
-            "<code>/forget ID</code> — удалить данные"
+            "<code>/add_owner ID</code> — сделать вторым владельцем\n"
+            "<code>/forget ID</code> — удалить данные\n"
+            "<code>/backup</code> — выгрузка данных"
         )
     if section == "stats":
         return (
             "📊 <b>Аналитика</b>\n\n"
-            "<code>/sources</code> — откуда пришли люди\n"
-            "<code>/mark_cohort beta|alpha</code> — волна пользователей\n"
-            "<code>/pulse</code> · <code>/quant</code> — карточки PNG"
+            "Сколько людей, действий, XP и что популярно."
         )
     return ADMIN_MENU_TEXT
 
 
-async def show_admin_section(call: types.CallbackQuery, section: str):
-    if not is_admin(call.from_user.id):
-        await call.answer("Только для администратора", show_alert=True)
-        return
-    rows = []
-    if section == "stats":
-        rows.append([InlineKeyboardButton(text="📈 Показать цифрами", callback_data="adm_numbers")])
-    rows.append([InlineKeyboardButton(text="⬅️ Разделы", callback_data="adm_root")])
-    await edit_or_reply_text(call, admin_section_text(section), InlineKeyboardMarkup(inline_keyboard=rows))
-
-
-# Полный справочник оставлен для /help_admin (по требованию, не мешает)
+# Короткий справочник — все живые команды в одном месте
 def admin_help() -> str:
-    return f"""🛠 <b>Все команды владельца</b>
+    return """🛠 <b>Команды владельца</b>
 
 👥 Доступ:
-/whoami · /admins · /add_owner ID · /add_admin ID · /del_admin ID
+/whoami · /add_owner ID · /forget ID
 
 🧹 База:
-/guide · /check_base · /reports
-
-📊 Аналитика:
-/admin · /backup · /mark_cohort beta|alpha · /sources
+/guide · /check_base · /reports · /backup
 
 📅 События:
-/afisha · /scan_events · /queue · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
-/digest · /post_digest · /event_sources · /add_source @канал · /del_source номер
+/afisha · /scan_events · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
 
-🔑 Экономика:
-/seats [N] · /founders on|off · /waitlist
-/paid user_id basic|founder [referrer_id] · /ref_paid referrer_id · /set_member user_id days source
-/xp_place · /xp_route · /xp_fix · /xp_review · /checkin user_id event_id
-/partner_node user_id node_id · /revoke_xp user_id amount причина · /forget user_id"""
-
-
-@dp.message(Command("help_admin"))
-async def cmd_help_admin(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    await message.answer(admin_help())
-
-
-@dp.message(Command("set_member"))
-async def cmd_set_member(message: types.Message):
-    """/set_member user_id days source — членство руками (paid/partner/...)."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    days = _arg_int(args, 1)
-    source = args[2] if len(args) > 2 else "paid"
-    if uid is None or days is None:
-        await message.answer("Формат: /set_member user_id days source")
-        return
-    if set_member(uid, days, source):
-        p = PASSPORTS[uid]
-        await message.answer(f"✅ Членство {uid}: {p['status']} до {p['member_until'][:10]} (source={p['member_source']})")
-    else:
-        await message.answer(f"⚠️ Паспорт {uid} не найден.")
-
-
-@dp.message(Command("revoke_xp"))
-async def cmd_revoke_xp(message: types.Message):
-    """/revoke_xp user_id amount reason — антифарм, снятие XP."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    amount = _arg_int(args, 1)
-    reason = " ".join(args[2:]) or "без причины"
-    if uid is None or amount is None:
-        await message.answer("Формат: /revoke_xp user_id amount reason")
-        return
-    if revoke_xp(uid, amount, reason):
-        await message.answer(f"✅ Снято {amount} XP у {uid} ({reason}). Осталось: {PASSPORTS[uid]['xp']} XP")
-    else:
-        await message.answer(f"⚠️ Паспорт {uid} не найден.")
-
-
-@dp.message(Command("activate_node", "partner_node"))
-async def cmd_activate_node(message: types.Message):
-    """/activate_node user_id node_id — узел подключён (+200) или жив 30 дней (+80)."""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    uid = _arg_int(args, 0)
-    node_id = args[1] if len(args) > 1 else ""
-    if uid is None or not node_id:
-        await message.answer("Формат: /activate_node user_id node_id")
-        return
-    passport = PASSPORTS.get(uid)
-    already = bool(passport and any(n.get("node_id") == node_id for n in migrate_passport(passport)["partner_nodes"]))
-    action = "PARTNER_NODE_30D" if already else "PARTNER_NODE_CONNECTED"
-    amount = award_verified_xp(uid, action, actor="admin", meta={"node_id": node_id})
-    if amount:
-        await message.answer(f"✅ Узел {node_id}: +{amount} XP ({action}) пользователю {uid}")
-    else:
-        await message.answer("⚠️ Не начислено: рано (30 дней не прошло) или паспорта нет.")
+📊 Аналитика:
+/admin"""
 
 
 SOURCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
@@ -3513,8 +3136,7 @@ async def _try_owner_invite(message: types.Message) -> bool:
     await message.answer(
         f"👑 <b>Готово!</b>\n\n"
         f"Ты теперь владелец бота — права такие же, как у Вадима.\n\n"
-        f"Проверь: /whoami и /admins\n"
-        f"Все команды: /help_admin",
+        f"Проверь: /whoami",
         parse_mode="HTML",
     )
     for uid in all_owner_ids():
@@ -3957,67 +3579,12 @@ async def handle_afisha_callback(call: types.CallbackQuery, action: str):
         for idx, s in enumerate(srcs, 1):
             flag = "✅" if s.get("enabled", True) else "⏸"
             lines.append(f"{idx}. {flag} {esc(s.get('title', ''))}")
-        lines += ["", "<i>Добавить: /add_source @канал</i>", "<i>Удалить: /del_source номер</i>"]
+        lines += ["", "<i>Источники уже подключены. Изменить — вручную в bot_state.json.</i>"]
         await call.message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
         await call.answer()
         return
 
     await call.answer()
-
-
-@dp.message(Command("event_sources"))
-async def cmd_list_sources(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    srcs = EVENTS_HUB.setdefault("sources", [dict(x) for x in events_hub.DEFAULT_EVENT_SOURCES])
-    lines = ["📡 <b>Источники событий Севастополя:</b>", ""]
-    for idx, s in enumerate(srcs, 1):
-        flag = "✅" if s.get("enabled", True) else "⏸"
-        lines.append(f"{idx}. {flag} <b>{esc(s.get('title', ''))}</b>\n    <code>{esc(s.get('url', ''))}</code>")
-    lines += [
-        "",
-        "Добавить ТГ-канал или сайт: <code>/add_source @channel</code> или <code>/add_source https://...</code>",
-        "Удалить по номеру: <code>/del_source 3</code>",
-    ]
-    await message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
-
-
-@dp.message(Command("add_source"))
-async def cmd_add_source(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    if not args:
-        await message.answer("Укажи @канал или ссылку: <code>/add_source @sevastopol_channel</code>", parse_mode="HTML")
-        return
-    norm = events_hub.normalize_source_input(args[0])
-    if not norm:
-        await message.answer("⚠️ Не удалось распознать ссылку. Пришли @username канала или https:// адрес сайта.")
-        return
-    srcs = EVENTS_HUB.setdefault("sources", [])
-    if any(s.get("url") == norm["url"] for s in srcs):
-        await message.answer(f"ℹ️ Источник <code>{esc(norm['url'])}</code> уже есть в списке.", parse_mode="HTML")
-        return
-    srcs.append(norm)
-    save_state()
-    await message.answer(
-        f"✅ Источник добавлен: <b>{esc(norm['title'])}</b>\n<code>{esc(norm['url'])}</code>\n\nПроверить прямо сейчас: /scan_events",
-        parse_mode="HTML",
-    )
-
-
-@dp.message(Command("del_source"))
-async def cmd_del_source(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    idx = _arg_int(_cmd_args(message), 0)
-    srcs = EVENTS_HUB.get("sources") or []
-    if idx is None or idx < 1 or idx > len(srcs):
-        await message.answer("Формат: <code>/del_source номер</code> (номера — в /event_sources)", parse_mode="HTML")
-        return
-    removed = srcs.pop(idx - 1)
-    save_state()
-    await message.answer(f"🗑 Источник удалён: {esc(removed.get('title', ''))}", parse_mode="HTML")
 
 
 @dp.message(Command("scan_events"))
@@ -4055,33 +3622,6 @@ async def cmd_scan_events(message: types.Message):
     await send_events_digest(message.chat.id, fresh, past, note=err_note)
 
 
-@dp.message(Command("queue"))
-async def cmd_events_queue(message: types.Message):
-    """Показывает очередь автопостинга в @Sevastopol_AI и позволяет менять время /set_pub."""
-    if not is_admin(message.from_user.id):
-        return
-    sched = sorted(
-        [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "scheduled"],
-        key=lambda x: x.get("publish_at", ""),
-    )
-    if not sched:
-        await message.answer("📭 Очередь автопостинга пуста. Запусти /scan_events или перешли боту любой анонс!")
-        return
-    lines = [f"⏰ <b>Очередь автопостинга в {esc(EVENTS_HUB.get('channel', '@Sevastopol_AI'))}:</b>", ""]
-    for ev in sched[:15]:
-        lines.append(
-            f"• <code>{esc(ev['id'])}</code> — выйдет <b>{esc(ev.get('publish_at', ''))} МСК</b>\n"
-            f"  🎭 {esc(ev.get('title', ''))} ({esc(ev.get('date', ''))} {esc(ev.get('time', ''))})"
-        )
-    lines += [
-        "",
-        "Изменить время выхода поста:",
-        "<code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code>",
-        "Пример: <code>/set_pub a1b2c3d4e5 2026-12-05 18:30</code>",
-    ]
-    await message.answer("\n".join(lines), parse_mode="HTML")
-
-
 @dp.message(Command("set_pub"))
 async def cmd_set_pub_time(message: types.Message):
     if not is_admin(message.from_user.id):
@@ -4104,44 +3644,6 @@ async def cmd_set_pub_time(message: types.Message):
     ev["status"] = "scheduled"
     save_state()
     await message.answer(f"✅ Время выхода для «{esc(ev.get('title', ''))}» установлено на <b>{ev['publish_at']} МСК</b>.", parse_mode="HTML")
-
-
-@dp.message(Command("digest"))
-async def cmd_events_digest(message: types.Message):
-    """Генерирует готовую подборку ближайших событий: 1) пост для ТГ (с кнопкой публикации) и 2) текст для Instagram."""
-    if not is_admin(message.from_user.id):
-        return
-    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События"))
-    if not upcoming:
-        await message.answer("Пока нет одобренных предстоящих событий. Нажми /scan_events и отметь нужные галочкой!")
-        return
-    me = await bot.get_me()
-    tg_html, ig_plain = events_hub.build_weekend_digest(upcoming, bot_username=me.username or "SevastopolAiBot")
-    await message.answer("📢 <b>Готовый дайджест для Telegram-канала @Sevastopol_AI:</b>\n\n" + tg_html, parse_mode="HTML", disable_web_page_preview=True)
-    await message.answer("📸 <b>Готовый текст для Instagram (Reels / Карусель):</b>\n\n" + esc(ig_plain), parse_mode="HTML")
-
-
-@dp.message(Command("post_digest"))
-async def cmd_post_digest_now(message: types.Message):
-    """Сразу отправляет дайджест ближайших событий в @Sevastopol_AI."""
-    if not is_admin(message.from_user.id):
-        return
-    upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События"))
-    if not upcoming:
-        await message.answer("Сначала одобри хотя бы пару событий через /scan_events.")
-        return
-    target_channel = EVENTS_HUB.get("channel") or CHANNEL_ID or "@Sevastopol_AI"
-    me = await bot.get_me()
-    bot_uname = me.username or "SevastopolAiBot"
-    tg_html, _ = events_hub.build_weekend_digest(upcoming, bot_username=bot_uname)
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="🧭 Вся афиша и места рядом — в боте", url=f"https://t.me/{bot_uname}?start=src_digest")]]
-    )
-    try:
-        await bot.send_message(chat_id=target_channel, text=tg_html, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
-        await message.answer(f"✅ Подборка опубликована в {target_channel}!")
-    except Exception as e:
-        await message.answer(f"⚠️ Не удалось отправить в {target_channel}: {e}")
 
 
 async def events_autopilot_loop():
