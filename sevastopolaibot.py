@@ -34,6 +34,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 
 import alive_map
+import card_art
 import city_intel
 import db_health
 import events_hub
@@ -1204,6 +1205,8 @@ def create_carousel_card(places, index: int, category_key: str):
     share_link = yandex_maps_url(coords) if coords else "https://t.me"
     share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
     inline_keyboard.append([InlineKeyboardButton(text="⭐ Сохранить / Скинуть другу", url=share_url)])
+    if _admins_only_ui:
+        inline_keyboard.append([InlineKeyboardButton(text="🎨 Карточка для поста", callback_data=f"artmake|{category_key}|{index}")])
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -2202,6 +2205,12 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data.startswith("evadm_"):
         await handle_event_admin_callback(call)
 
+    elif data.startswith("artpub_"):
+        await handle_art_publish(call)
+
+    elif data.startswith("artmake|"):
+        await handle_art_make(call, data)
+
 
 # ────────────────────── сообщения ──────────────────────
 
@@ -3021,6 +3030,136 @@ async def cmd_reports(message: types.Message):
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
+@dp.message(Command("guide", "info", "help_base"))
+async def cmd_guide(message: types.Message):
+    """/guide — как заполнять базу и что делать каждую неделю."""
+    text = (
+        "<b>📘 Как вести базу</b>\n\n"
+        "<b>Заполняем только мы с Вадиком.</b> Жители присылают идеи через форму «Предложить место», "
+        "мы проверяем и вписываем строку сами.\n\n"
+        "<b>Одна строка = одно место.</b> Если у кофейни 8 адресов — это одна строка, "
+        "все адреса через «·» в колонке Адрес. Иначе в карусели она идёт 8 раз подряд.\n\n"
+        "<b>Обязательные поля:</b>\n"
+        "• место: Категория, Название, Описание, Адрес, Район, Координаты, Фото, Время\n"
+        "• локация: Категория, Название, Описание, Ориентир, Координаты, Фото\n"
+        "• событие: Категория, Дата (ДД.ММ.ГГГГ), Место, Название, Описание\n\n"
+        "<b>Категория строго из списка</b>, иначе место не появится в меню.\n\n"
+        "<b>Фото — прямая ссылка</b> на картинку (.jpg/.png/XXXL), не страница заведения.\n\n"
+        "<b>Каждую неделю:</b>\n"
+        "1. 3–5 событий на выходные\n"
+        "2. 2–3 новых места\n"
+        "3. 1 пост в канал: /art или /postcard\n"
+        "4. /what_to_add — где проседает\n"
+        "5. /check_base — ошибки\n\n"
+        "Полная инструкция: docs/BASE_GUIDE.md в репозитории бота."
+    )
+    await message.answer(text[:4000], parse_mode="HTML")
+
+
+@dp.message(Command("base", "baza", "база"))
+async def cmd_base_map(message: types.Message):
+    """/base — карта базы: сколько строк, что заполнено, чего не хватает."""
+    if not is_admin(message.from_user.id):
+        return
+
+    lines = ["<b>🗂 Твоя база сейчас</b>", ""]
+    plan = {
+        "Где поесть": ("Категория", 2, ["Название", "Адрес", "Координаты", "Описание", "Время работы", "Ссылка на фото", "Телефон"]),
+        "Локации": ("Категория", 1, ["Название", "Ориентир", "Координаты", "Описание", "Ссылка на фото"]),
+        "События": ("Категория", 3, ["Название", "Дата", "Место", "Описание", "Ссылка на афишу"]),
+        "Маршруты": ("Категория", 1, ["Название", "Описание", "Ссылка на карту"]),
+    }
+    from collections import Counter
+
+    for sheet, (cat_col, name_col, need) in plan.items():
+        rows = all_sheets_raw().get(sheet, [])
+        if not rows:
+            lines.append(f"<b>{sheet}</b> — пусто")
+            continue
+        cats = Counter(str(r.get(cat_col) or "—").strip() for r in rows)
+        cat_line = ", ".join(f"{k} {v}" for k, v in cats.most_common())
+        lines.append(f"<b>{sheet}</b> — {len(rows)} строк")
+        lines.append(f"   <i>{cat_line}</i>")
+
+        misses = []
+        for field in need:
+            empty = sum(1 for r in rows if not str(r.get(field) or "").strip())
+            if empty:
+                misses.append(f"{field} ({empty})")
+        if misses:
+            lines.append("   ⚠️ пусто: " + ", ".join(misses))
+        else:
+            lines.append("   ✅ все ключевые поля заполнены")
+
+    # тренд добавления: что появлялось в последние дни
+    new_rows = [r for r in all_sheets_raw().get("Где поесть", []) if str(r.get("Дата добавления") or "").strip()]
+    if new_rows:
+        lines.append(f"\n🆕 добавлено с датой: {len(new_rows)}")
+
+    lines.append("\n<i>/check_base — детальная проверка ошибок</i>")
+    lines.append("<i>/art Название — карточка места для поста</i>")
+    await message.answer("\n".join(lines)[:4000], parse_mode="HTML")
+
+
+@dp.message(Command("what_to_add", "plan"))
+async def cmd_what_to_add(message: types.Message):
+    """/what_to_add — что в базе проседает и что добавить в первую очередь."""
+    if not is_admin(message.from_user.id):
+        return
+    food = all_sheets_raw().get("Где поесть", [])
+    locs = all_sheets_raw().get("Локации", [])
+    ev = all_sheets_raw().get("События", [])
+    routes = all_sheets_raw().get("Маршруты", [])
+
+    def count(rows, sheet_col, value):
+        return sum(1 for r in rows if str(r.get(sheet_col) or "").strip().lower() == value.lower())
+
+    def without(rows, field):
+        return sum(1 for r in rows if not str(r.get(field) or "").strip())
+
+    out = ["<b>🎯 Что добавить в первую очередь</b>", ""]
+
+    # 1. События — самое слабое место
+    dated = sum(1 for r in ev if str(r.get("Дата") or "").strip())
+    if len(ev) < 10 or dated < 5:
+        out.append(f"<b>1. События</b> — {len(ev)} строк, с датой {dated}.")
+        out.append("   Это то, что люди открывают чаще всего. Нужно 10–15 живых событий на месяц.")
+    elif dated:
+        out.append(f"<b>1. События</b> — {len(ev)} (с датой {dated}). Ок, но держи свежим.")
+
+    # 2. Локации без фото
+    no_photo = without(locs, "Ссылка на фото")
+    if no_photo:
+        out.append(f"<b>2. Фото локаций</b> — у {no_photo} из {len(locs)} пусто.")
+        out.append("   Локации с фото в боте выглядят в 3 раза лучше: карточка получается как журнальная.")
+    else:
+        out.append(f"<b>2. Фото локаций</b> — ✅ у всех {len(locs)} есть.")
+
+    # 3. Что заведений мало по категориям
+    cats = {}
+    for r in food:
+        c = str(r.get("Категория") or "").strip()
+        if c:
+            cats[c] = cats.get(c, 0) + 1
+    thin = [(c, n) for c, n in sorted(cats.items(), key=lambda x: x[1]) if n < 10]
+    if thin:
+        out.append("<b>3. Тонкие категории</b> — меньше 10 мест:")
+        for c, n in thin[:5]:
+            out.append(f"   • {c}: {n}")
+    else:
+        out.append(f"<b>3. Категории</b> — ✅ во всех 10+ мест.")
+
+    # 4. Маршруты
+    if len(routes) < 5:
+        out.append(f"<b>4. Маршруты</b> — всего {len(routes)}. Добавь 3–5 пеших, это сильная фишка города.")
+    elif without(routes, "Ссылка на карту"):
+        out.append(f"<b>4. Маршруты</b> — у {without(routes, 'Ссылка на карту')} нет ссылки на карту.")
+
+    out.append("")
+    out.append("<i>Добавлять: просто допиши строку в Google Sheets — бот подхватит за 5 минут.</i>")
+    await message.answer("\n".join(out)[:4000], parse_mode="HTML")
+
+
 @dp.message(Command("check_base"))
 async def cmd_check_base(message: types.Message):
     """/check_base — проверка таблицы: пустые строки, дубли, места без адреса."""
@@ -3029,6 +3168,242 @@ async def cmd_check_base(message: types.Message):
     await message.answer("Считаю… 🔎")
     report = db_health.audit_all(all_sheets_raw(), DB_ARCHIVE)
     await message.answer(db_health.format_audit(report)[:4000], parse_mode="HTML")
+
+
+def _admins_only_ui(user_id) -> bool:
+    return is_admin(user_id)
+
+
+async def handle_art_make(call: types.CallbackQuery, data: str):
+    """Кнопка на карточке места: собрать художественную карточку для поста."""
+    if not is_admin(call.from_user.id):
+        await call.answer("Это только для владельцев", show_alert=True)
+        return
+    parts = data.split("|")
+    if len(parts) < 3:
+        await call.answer("Не понял, какое место", show_alert=True)
+        return
+    cat_key, idx_raw = parts[1], parts[2]
+    try:
+        index = int(idx_raw)
+    except (TypeError, ValueError):
+        await call.answer("Не понял номер", show_alert=True)
+        return
+
+    sheet = CAT_MAP.get(cat_key, "Кофе")
+    places = get_places_from_sheet(sheet)
+    if not places or index >= len(places):
+        await call.answer("Карточка устарела — открой место заново", show_alert=True)
+        return
+
+    item = places[index]
+    await call.answer("Рисую…")
+    loop = asyncio.get_running_loop()
+    png = await loop.run_in_executor(
+        None, lambda: card_art.render_place_card(item, pick(item, "Категория"), index, len(places))
+    )
+    if not png:
+        await call.message.answer("Не смог собрать карточку.")
+        return
+    try:
+        with open(str(BASE_DIR / "last_card.jpg"), "wb") as f:
+            f.write(png)
+    except Exception:
+        pass
+    from aiogram.types import BufferedInputFile
+    name = pick(item, "Название", default="place")
+    try:
+        await call.message.answer_photo(
+            photo=BufferedInputFile(png, filename="card.jpg"),
+            caption=f"<b>{esc(name)}</b>\nКарточка для поста. Можешь отправить в канал вручную или нажать /art заново с другим названием.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📤 В канал", callback_data="artpub_last")
+            ]]),
+        )
+    except Exception as e:
+        logger.warning("artmake: %s", e)
+
+
+async def handle_art_publish(call: types.CallbackQuery):
+    """Публикует последнюю собранную карточку в канал."""
+    if not is_admin(call.from_user.id):
+        await call.answer("Это только для владельцев", show_alert=True)
+        return
+    path = BASE_DIR / "last_card.jpg"
+    if not path.exists():
+        await call.answer("Карточка не найдена — сделай /art заново", show_alert=True)
+        return
+    channel = SETTINGS.get("channel") or CHANNEL_ID
+    if not channel:
+        await call.answer("Канал не задан в настройках", show_alert=True)
+        return
+    try:
+        from aiogram.types import FSInputFile
+        await bot.send_photo(chat_id=channel, photo=FSInputFile(str(path)))
+        await call.answer("Опубликовал в канал ✅", show_alert=True)
+    except Exception as e:
+        logger.warning("artpub: %s", e)
+        await call.answer("Не смог опубликовать — проверь права бота в канале", show_alert=True)
+
+
+@dp.message(Command("art", "artcard", "poster"))
+async def cmd_art(message: types.Message):
+    """/art Название — художественная карточка места/локации/события из базы."""
+    if not is_admin(message.from_user.id):
+        return
+    query = " ".join(_cmd_args(message)).strip()
+    if not query:
+        await message.answer(
+            "Формат: <code>/art Кофе в Окнах</code>\n"
+            "Сделаю карточку-постер: фото из таблицы, художественный фон, текст.\n"
+            "Для поста в канал: <code>/cover Заголовок поста</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    await message.answer("Рисую карточку… 🎨")
+
+    # ищем по всем листам
+    hits = []
+    for sheet, rows in all_sheets_raw().items():
+        if sheet in ("Analytics", "People", "Passport", "Меню Справочник", "Лист9"):
+            continue
+        for row in rows:
+            name = pick(row, "Название")
+            if query.lower() in name.lower():
+                hits.append((sheet, row))
+    if not hits:
+        await message.answer(f"Не нашёл «{esc(query)}» в базе.", parse_mode="HTML")
+        return
+
+    sheet, row = hits[0]
+    name = pick(row, "Название", default="Место")
+
+    def _render():
+        if sheet == "События":
+            return card_art.render_event_card(row)
+        return card_art.render_place_card(row, pick(row, "Категория"), distance_m=None)
+
+    loop = asyncio.get_running_loop()
+    png = await loop.run_in_executor(None, _render)
+    if not png:
+        await message.answer("Не смог собрать карточку — проверь фото и текст в строке.")
+        return
+
+    from aiogram.types import BufferedInputFile
+    photo = BufferedInputFile(png, filename="sevastopol_ai_card.jpg")
+
+    # заодно текст под пост в канал
+    desc = pick(row, "Описание")
+    addr = pick(row, "Адрес", "Ориентир")
+    hours = pick(row, "Время работы")
+    caption = f"<b>{esc(name)}</b>"
+    if addr:
+        caption += f"\n📍 {esc(addr)}"
+    if hours:
+        caption += f"\n🕒 {esc(hours.splitlines()[0] if hours else '')}"
+
+    markup = None
+    try:
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📤 В канал", callback_data=f"artpub_{sheet[:6]}_{name[:24]}")
+        ]])
+    except Exception:
+        pass
+
+    try:
+        await message.answer_photo(photo=photo, caption=caption[:1000], reply_markup=markup, parse_mode="HTML")
+    except Exception as e:
+        logger.warning("art: не смог отправить фото: %s", e)
+        await message.answer("Карточка собралась, но отправка не удалась.")
+
+    # сбрасываем картинку в файл, чтобы можно было переслать в канал вручную
+    try:
+        with open(str(BASE_DIR / "last_card.jpg"), "wb") as f:
+            f.write(png)
+    except Exception:
+        pass
+
+
+@dp.message(Command("postcard", "post"))
+async def cmd_postcard(message: types.Message):
+    """/postcard Заголовок | подзаголовок — обложка + готовый текст для канала."""
+    if not is_admin(message.from_user.id):
+        return
+    raw = " ".join(_cmd_args(message)).strip()
+    if not raw:
+        await message.answer(
+            "Формат: <code>/postcard Где пить кофе утром | Семь мест, которые открываются раньше города</code>\n"
+            "Пришлю обложку и текст поста в канал.",
+            parse_mode="HTML",
+        )
+        return
+    title, _, sub = raw.partition("|")
+    title = title.strip()
+    sub = sub.strip()
+    await message.answer("Собираю пост… 📰")
+
+    def _render():
+        return card_art.render_cover(title, subtitle=sub, kicker="СЕВАСТОПОЛЬ AI")
+
+    loop = asyncio.get_running_loop()
+    png = await loop.run_in_executor(None, _render)
+    if not png:
+        await message.answer("Не смог собрать обложку.")
+        return
+    from aiogram.types import BufferedInputFile
+    try:
+        await message.answer_photo(
+            photo=BufferedInputFile(png, filename="post_cover.jpg"),
+            caption=f"<b>{esc(title)}</b>" + (f"\n\n{esc(sub)}" if sub else ""),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning("postcard: %s", e)
+        return
+
+    # готовый текст поста для копипасты
+    body = f"{title}\n\n{sub}\n\nСевастополь AI — гид по городу: https://t.me/SevastopolAiBot"
+    await message.answer(
+        "Текст поста (скопируй целиком):\n\n<code>" + esc(body) + "</code>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("cover"))
+async def cmd_cover(message: types.Message):
+    """/cover Заголовок — обложка поста для канала (арт + крупный заголовок)."""
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if not args:
+        await message.answer(
+            "Формат: <code>/cover Где пить кофе, когда все спят</code>\n"
+            "Сделаю обложку 1080×1350: акварельный Севастополь + заголовок.",
+            parse_mode="HTML",
+        )
+        return
+    title = " ".join(args).strip()
+    await message.answer("Собираю обложку… 🖼")
+
+    def _render():
+        return card_art.render_cover(title, subtitle="", kicker="СЕВАСТОПОЛЬ AI")
+
+    loop = asyncio.get_running_loop()
+    png = await loop.run_in_executor(None, _render)
+    if not png:
+        await message.answer("Не смог собрать обложку.")
+        return
+    from aiogram.types import BufferedInputFile
+    try:
+        await message.answer_photo(
+            photo=BufferedInputFile(png, filename="cover.jpg"),
+            caption=f"<b>{esc(title)}</b>\n\nОбложка для поста. Текст под неё напиши сам или попроси /digest.",
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.warning("cover: %s", e)
 
 
 @dp.message(Command("archive"))
@@ -3348,11 +3723,19 @@ def admin_help() -> str:
 /del_admin ID — убрать из доступа
 
 🧹 Порядок в базе:
+/guide — как вести базу и что делать каждую неделю
+/base — карта базы: сколько строк и что заполнено
+/what_to_add — что добавить в первую очередь
 /check_base — пустые строки, дубли, места без адреса
 /archive Название — убрать место из выдачи (таблица не меняется)
 /unarchive Название — вернуть обратно
 /archived — что сейчас убрано
 /reports — жалобы жителей, ждут решения
+
+🎨 Карточки для постов:
+/art Название — художественная карточка места или события
+/postcard Заголовок | подзаголовок — обложка поста и готовый текст
+/cover Заголовок — только обложка
 
 📊 Аналитика и бэкапы:
 /admin — человеческая сводка City Intelligence
