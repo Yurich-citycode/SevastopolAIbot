@@ -98,11 +98,17 @@ load_env()
 TG_TOKEN = env_str("TG_TOKEN") or env_str("BOT_TOKEN")
 SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
 
-# Владелец — кто главный: без него не работают команды управления админами.
-OWNER_ID = env_int("OWNER_ID") or env_int("ADMIN_ID")
-# Админы: ADMIN_IDS (несколько через запятую) + старый одиночный ADMIN_ID.
+# Владельцы — полные права, их может быть несколько (OWNER_IDS через запятую).
+# Старые одиночные OWNER_ID и ADMIN_ID тоже понимаем.
+OWNER_IDS: list[int] = []
+for _oid in env_ids("OWNER_IDS") + env_ids("OWNER_ID") + env_ids("ADMIN_ID"):
+    if _oid not in OWNER_IDS:
+        OWNER_IDS.append(_oid)
+# Первый владелец — «главный» для старых мест в коде.
+OWNER_ID = OWNER_IDS[0] if OWNER_IDS else None
+# Админы: ADMIN_IDS (несколько через запятую) + все владельцы.
 ADMIN_IDS: list[int] = []
-for _aid in env_ids("ADMIN_IDS") + ([OWNER_ID] if OWNER_ID else []):
+for _aid in env_ids("ADMIN_IDS") + OWNER_IDS:
     if _aid not in ADMIN_IDS:
         ADMIN_IDS.append(_aid)
 # Старый код обращается к ADMIN_ID — оставляем как «первый админ».
@@ -1840,8 +1846,15 @@ SUGGEST_WEB_PREFIX = "✍️ ПРЕДЛОЖЕНИЕ:"
 
 
 def all_admin_ids() -> list[int]:
-    """Все админы: из env плюс те, кого добавили прямо в боте."""
+    """Все админы: из env плюс владельцы и админы, добавленные прямо в боте."""
     ids = list(ADMIN_IDS)
+    for raw in SETTINGS.get("extra_owners") or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value and value not in ids:
+            ids.append(value)
     for raw in SETTINGS.get("extra_admins") or []:
         try:
             value = int(raw)
@@ -1862,15 +1875,32 @@ def is_admin(user_id) -> bool:
     return uid in all_admin_ids()
 
 
+def all_owner_ids() -> list[int]:
+    """Все владельцы: из настроек сервера плюс те, кого добавили в боте."""
+    ids = list(OWNER_IDS)
+    for raw in SETTINGS.get("extra_owners") or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value and value not in ids:
+            ids.append(value)
+    return ids
+
+
 def is_owner(user_id) -> bool:
-    """Владелец — тот, кто может менять список админов."""
-    if OWNER_ID is None:
-        # Если OWNER_ID не задан, права владельца у первого админа.
-        return is_admin(user_id)
+    """Владелец — полные права, в том числе управление владельцами и админами."""
+    if user_id is None:
+        return False
     try:
-        return int(user_id) == OWNER_ID
+        uid = int(user_id)
     except (TypeError, ValueError):
         return False
+    owners = all_owner_ids()
+    if not owners:
+        # Если владельцы не заданы, права владельца у любого админа.
+        return is_admin(uid)
+    return uid in owners
 
 
 def usernames_of(ids) -> str:
@@ -2762,19 +2792,35 @@ async def cmd_whoami(message: types.Message):
 
 
 def _admin_list_text() -> str:
-    lines = ["🛠 <b>Админы бота</b>", ""]
-    for uid in all_admin_ids():
+    owners = all_owner_ids()
+    admins = [uid for uid in all_admin_ids() if uid not in owners]
+
+    def label(uid: int) -> str:
         passport = PASSPORTS.get(uid) or {}
         uname = passport.get("username")
         name = passport.get("name") or passport.get("first_name") or ""
-        tag = "👑" if uid == OWNER_ID else "•"
-        label = f"@{uname}" if uname else "без username"
-        extra = f" — {esc(name)}" if name else ""
-        lines.append(f"{tag} <code>{uid}</code> {esc(label)}{extra}")
+        who = f"@{uname}" if uname else "без username"
+        return f"<code>{uid}</code> {esc(who)}" + (f" — {esc(name)}" if name else "")
+
+    lines = ["👥 <b>Доступ к боту</b>", "", "<b>Владельцы</b> (полные права):"]
+    if owners:
+        for uid in owners:
+            lines.append(f"👑 {label(uid)}")
+    else:
+        lines.append("— не заданы, права у всех админов")
+
+    lines += ["", "<b>Админы</b> (без права менять доступ):"]
+    if admins:
+        for uid in admins:
+            lines.append(f"🛠 {label(uid)}")
+    else:
+        lines.append("— нет")
+
     lines += [
         "",
-        "Добавить: <code>/add_admin 123456789</code>",
-        "Убрать: <code>/del_admin 123456789</code>",
+        "<code>/add_owner ID</code> — сделать владельцем",
+        "<code>/add_admin ID</code> — сделать админом",
+        "<code>/del_admin ID</code> — убрать из доступа",
         "",
         "Свой ID человек видит командой /whoami.",
     ]
@@ -2789,6 +2835,67 @@ async def cmd_admins(message: types.Message):
     await message.answer(_admin_list_text(), parse_mode="HTML")
 
 
+def _resolve_target_id(message: types.Message, args: list[str]):
+    """Достаёт ID из аргумента, ответа на сообщение или @username из паспортов."""
+    target = _arg_int(args, 0)
+    if target is None and message.reply_to_message and message.reply_to_message.from_user:
+        target = message.reply_to_message.from_user.id
+    if target is None and args:
+        wanted = args[0].strip().lstrip("@").lower()
+        for uid, passport in PASSPORTS.items():
+            if str((passport or {}).get("username") or "").lower() == wanted:
+                target = int(uid)
+                break
+    return target
+
+
+def _id_hint() -> str:
+    return (
+        "Формат: <code>/add_owner 123456789</code>\n"
+        "Или ответь на сообщение человека командой /add_owner.\n"
+        "Свой ID человек видит командой /whoami."
+    )
+
+
+@dp.message(Command("add_owner"))
+async def cmd_add_owner(message: types.Message):
+    """/add_owner ID — сделать человека вторым владельцем с полными правами."""
+    if not is_owner(message.from_user.id):
+        await message.answer("Менять владельцев может только владелец.")
+        return
+
+    target = _resolve_target_id(message, _cmd_args(message))
+    if target is None:
+        await message.answer(_id_hint(), parse_mode="HTML")
+        return
+
+    target = int(target)
+    if target in all_owner_ids():
+        await message.answer(f"Этот ID уже владелец: <code>{target}</code>", parse_mode="HTML")
+        return
+
+    extra = [int(x) for x in (SETTINGS.get("extra_owners") or []) if str(x).isdigit()]
+    if target not in extra:
+        extra.append(target)
+        SETTINGS["extra_owners"] = extra
+    # Владельца не держим ещё и в списке админов.
+    SETTINGS["extra_admins"] = [int(x) for x in (SETTINGS.get("extra_admins") or [])
+                               if str(x).isdigit() and int(x) != target]
+    save_state()
+
+    await message.answer(
+        f"👑 <b>{target}</b> теперь владелец — такие же права, как у тебя.\n\n"
+        + _admin_list_text(),
+        parse_mode="HTML",
+    )
+    if target != message.from_user.id:
+        await _safe_send(
+            target,
+            "👑 Тебе выдали полные права владельца в боте Sevastopol AI.\n"
+            "Проверь: /whoami, /admins",
+        )
+
+
 @dp.message(Command("add_admin"))
 async def cmd_add_admin(message: types.Message):
     """/add_admin ID — добавить админа (можно ответом на сообщение человека)."""
@@ -2797,16 +2904,7 @@ async def cmd_add_admin(message: types.Message):
         return
 
     args = _cmd_args(message)
-    target = _arg_int(args, 0)
-    if target is None and message.reply_to_message and message.reply_to_message.from_user:
-        target = message.reply_to_message.from_user.id
-    if target is None and args:
-        # Принимаем @username — ищем по паспортам.
-        wanted = args[0].strip().lstrip("@").lower()
-        for uid, passport in PASSPORTS.items():
-            if str((passport or {}).get("username") or "").lower() == wanted:
-                target = int(uid)
-                break
+    target = _resolve_target_id(message, args)
     if target is None:
         await message.answer(
             "Формат: <code>/add_admin 123456789</code>\n"
@@ -2853,8 +2951,25 @@ async def cmd_del_admin(message: types.Message):
         await message.answer("Формат: <code>/del_admin 123456789</code>", parse_mode="HTML")
         return
 
-    if target == OWNER_ID:
-        await message.answer("Владельца убрать нельзя.")
+    if target in OWNER_IDS:
+        await message.answer(
+            f"<code>{target}</code> прописан владельцем в настройках сервера.\n"
+            "Убери его из OWNER_IDS и перезапусти бота.",
+            parse_mode="HTML",
+        )
+        return
+
+    extra_owners = [int(x) for x in (SETTINGS.get("extra_owners") or []) if str(x).isdigit()]
+    if target in extra_owners:
+        if target == message.from_user.id:
+            await message.answer("Себя убрать нельзя — попроси второго владельца.")
+            return
+        SETTINGS["extra_owners"] = [x for x in extra_owners if x != target]
+        save_state()
+        await message.answer(
+            f"🗑 <code>{target}</code> больше не владелец.\n\n" + _admin_list_text(),
+            parse_mode="HTML",
+        )
         return
 
     if target in ADMIN_IDS:
@@ -2900,11 +3015,12 @@ def admin_help() -> str:
     v = XP_VERIFIED_REWARDS
     return f"""🛠 Команды владельца
 
-👥 Доступ и админы:
+👥 Доступ и владельцы:
 /whoami — мой Telegram ID и роль (пришли другу, чтобы он узнал свой ID)
-/admins — кто сейчас админ
-/add_admin ID — добавить админа (или ответь на его сообщение этой командой)
-/del_admin ID — убрать админа из тех, кого добавили в боте
+/admins — кто владелец и кто админ
+/add_owner ID — сделать вторым владельцем (полные права)
+/add_admin ID — сделать админом (без права менять доступ)
+/del_admin ID — убрать из доступа
 
 📊 Аналитика и бэкапы:
 /admin — человеческая сводка City Intelligence
