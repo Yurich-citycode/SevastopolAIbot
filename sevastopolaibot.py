@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 
 import alive_map
 import city_intel
+import db_health
 import events_hub
 
 # ────────────────────── конфигурация ──────────────────────
@@ -127,6 +128,8 @@ ANALYTICS_ROWS: list[dict] = []
 DAILY_STATS: dict = {}
 EVENTS_HUB: dict = events_hub.ensure_events_store({})
 SETTINGS: dict = {}  # то, что владелец меняет командами: seats_open, founders_open
+DB_ARCHIVE: dict = {}  # убранные из выдачи места: ключ "Лист::название" -> причина
+DB_REPORTS: list[dict] = []  # жалобы жителей «этого больше нет» на проверке у владельцев
 CHANNEL_ID = env_str("CHANNEL_ID", "@Sevastopol_AI")
 LAST_CACHE_UPDATE = None
 CACHE_LOCK = asyncio.Lock()
@@ -243,11 +246,24 @@ async def update_sheets_cache():
 
 
 def get_places_from_sheet(target_name: str) -> list[dict]:
+    """Отдаёт строки листа без того, что убрано в архив."""
+    sheet = "Где поесть" if target_name in FOOD_CATEGORIES else target_name
     if target_name in FOOD_CATEGORIES:
-        return [
-            r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == target_name
-        ]
+        rows = [r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == target_name]
+    else:
+        rows = list(TABLE_CACHE.get(target_name, []))
+    return db_health.filter_rows(rows, sheet, DB_ARCHIVE)
+
+
+def get_sheet_rows_raw(target_name: str) -> list[dict]:
+    """Всё как есть, без фильтра архива — нужно для проверки базы."""
+    if target_name in FOOD_CATEGORIES:
+        return [r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == target_name]
     return list(TABLE_CACHE.get(target_name, []))
+
+
+def all_sheets_raw() -> dict[str, list[dict]]:
+    return {name: list(rows) for name, rows in TABLE_CACHE.items()}
 
 
 # ────────────────────── состояние ──────────────────────
@@ -263,6 +279,8 @@ def save_state():
             "daily_stats": DAILY_STATS,
             "events_hub": EVENTS_HUB,
             "settings": SETTINGS,
+            "db_archive": DB_ARCHIVE,
+            "db_reports": DB_REPORTS[-300:],
         }
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -345,6 +363,10 @@ def load_state():
                 continue
         if isinstance(data.get("settings"), dict):
             SETTINGS.update(data["settings"])
+        if isinstance(data.get("db_archive"), dict):
+            DB_ARCHIVE.update(data["db_archive"])
+        if isinstance(data.get("db_reports"), list):
+            DB_REPORTS[:] = [r for r in data["db_reports"] if isinstance(r, dict)]
         rows = data.get("analytics") or []
         ANALYTICS_ROWS = [r for r in rows if isinstance(r, dict) and "action" in r]
         if isinstance(data.get("daily_stats"), dict):
@@ -1190,6 +1212,11 @@ def create_carousel_card(places, index: int, category_key: str):
         ]
     )
     inline_keyboard.append([InlineKeyboardButton(text="🎲 Случайное место", callback_data=f"rnd_{category_key}")])
+    _report_name = name[:52]
+    inline_keyboard.append([InlineKeyboardButton(
+        text="🚫 Этого больше нет",
+        callback_data=check_callback_data(f"report_place|{_report_name}"),
+    )])
     if category_key == "nearfood":
         inline_keyboard.append([InlineKeyboardButton(text="🔙 Назад", callback_data="nearfood_back")])
     else:
@@ -1485,23 +1512,77 @@ def create_event_carousel(events: list[dict], index: int):
             ]
         )
     kb_rows.append([InlineKeyboardButton(text="📋 Списком все ближайшие", callback_data="ev_list_all")])
+    _ev_report = str(ev.get("id") or title)[:40]
+    kb_rows.append([InlineKeyboardButton(
+        text="🚫 Событие отменилось",
+        callback_data=check_callback_data(f"report_event|{_ev_report}|{title[:40]}"),
+    )])
     kb_rows.append([InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")])
     return text, InlineKeyboardMarkup(inline_keyboard=kb_rows), photo
 
 
-async def show_events_menu(call: types.CallbackQuery):
+EVENT_FILTER_LABELS = {
+    "all": "Все ближайшие",
+    "today": "Сегодня",
+    "weekend": "Выходные",
+    "free": "Бесплатно",
+}
+
+
+def _event_when(ev: dict):
+    raw_date = str(ev.get("date") or pick(ev, "Дата") or "")[:10]
+    return parse_event_date(raw_date)
+
+
+def filter_events(upcoming: list[dict], mode: str = "all") -> list[dict]:
+    """Фильтры афиши: сегодня, выходные, бесплатно."""
+    if mode == "all" or not mode:
+        return upcoming
+    today = events_hub.now_msk().date()
+    out = []
+    for ev in upcoming:
+        d = _event_when(ev)
+        if mode == "today":
+            if d and d == today:
+                out.append(ev)
+        elif mode == "weekend":
+            if d and d.weekday() >= 5:
+                out.append(ev)
+        elif mode == "free":
+            price = str(ev.get("price") or pick(ev, "Цена", "Купить") or "").lower().strip()
+            if not price or "бесплат" in price or "вход свобод" in price or price in ("0", "0 ₽", "0р"):
+                out.append(ev)
+    return out
+
+
+def _events_filter_kb(mode: str, total: int) -> list:
+    row = []
+    for key, label in EVENT_FILTER_LABELS.items():
+        mark = "• " if key == mode else ""
+        row.append(InlineKeyboardButton(text=f"{mark}{label}", callback_data=f"evf_{key}"))
+    return [row]
+
+
+async def show_events_menu(call: types.CallbackQuery, mode: str = "all"):
     sheet_events = get_places_from_sheet("События")
     upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, sheet_events)
+    upcoming = filter_events(upcoming, mode)
     if not upcoming:
-        back_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="📰 Анонсы в канале @Sevastopol_AI", url=NEWS_CHANNEL_URL)],
-                [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")],
-            ]
+        back_kb = InlineKeyboardMarkup(inline_keyboard=[
+            _events_filter_kb(mode, 0)[0],
+            [InlineKeyboardButton(text="📰 Анонсы в канале @Sevastopol_AI", url=NEWS_CHANNEL_URL)],
+            [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")],
+        ])
+        await edit_or_reply_text(
+            call,
+            "По этому фильтру пока пусто 🌅\nВыбери другой период или загляни в канал.",
+            back_kb,
         )
-        await edit_or_reply_text(call, "Свежая афиша обновляется! Загляни в наш канал или проверь чуть позже 🌅", back_kb)
         return
     text, markup, photo_ref = create_event_carousel(upcoming, 0)
+    # добавляем фильтры первой строкой кнопок
+    extra = _events_filter_kb(mode, len(upcoming))
+    markup = InlineKeyboardMarkup(inline_keyboard=extra + list(markup.inline_keyboard))
     await send_card(call, text, markup, photo_ref)
     await call.answer()
 
@@ -2095,6 +2176,19 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data.startswith("route_page_"):
         category, index = parse_cat_index(data)
         await show_route_page(call, state, category, index)
+
+    elif data.startswith("evf_"):
+        mode = data.split("_", 1)[1]
+        await show_events_menu(call, mode)
+
+    elif data.startswith("report_place|"):
+        await handle_report_place(call, data)
+
+    elif data.startswith("report_event|"):
+        await handle_report_event(call, data)
+
+    elif data.startswith("rep_ok_") or data.startswith("rep_no_"):
+        await handle_report_decision(call, data)
 
     elif data.startswith("ev_page_"):
         await show_event_page(call, int(data.split("_")[-1]))
@@ -2771,6 +2865,227 @@ async def daily_maintenance():
         await asyncio.sleep(24 * 3600)
 
 
+# ────────────────────── жалобы: «этого больше нет» ──────────────────────
+
+def _find_place_sheet(name: str):
+    """Ищет лист, в котором лежит место с таким названием."""
+    hits = db_health.find_in_sheets(
+        {k: v for k, v in TABLE_CACHE.items() if k != "События"}, name
+    )
+    return hits[0] if hits else (None, None)
+
+
+async def handle_report_place(call: types.CallbackQuery, data: str):
+    name = data.split("|", 1)[1] if "|" in data else ""
+    user = call.from_user
+    if not name:
+        await call.answer("Не понял, о каком месте речь.", show_alert=True)
+        return
+
+    sheet, row = _find_place_sheet(name)
+    report = {
+        "id": f"p{int(datetime.now().timestamp())}",
+        "kind": "place",
+        "sheet": sheet or "",
+        "name": name,
+        "user_id": user.id,
+        "username": user.username or "",
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "status": "new",
+    }
+    DB_REPORTS.append(report)
+    save_state()
+
+    await call.answer("Спасибо! Передал владельцам — проверят и уберут.", show_alert=False)
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    who = f"@{user.username}" if user.username else str(user.id)
+    text = (
+        f"🚫 <b>Жалоба на место</b>\n\n"
+        f"Место: <b>{esc(name)}</b>\n"
+        f"Лист: {esc(sheet or 'не найден')}\n"
+        f"Кто: {esc(who)}\n\n"
+        f"Убрать из выдачи?"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Убрать", callback_data=f"rep_ok_{report['id']}"),
+        InlineKeyboardButton(text="↩️ Оставить", callback_data=f"rep_no_{report['id']}"),
+    ]])
+    for uid in all_owner_ids():
+        await _safe_send(uid, text, parse_mode="HTML", reply_markup=kb)
+
+
+async def handle_report_event(call: types.CallbackQuery, data: str):
+    parts = data.split("|")
+    ev_id = parts[1] if len(parts) > 1 else ""
+    title = parts[2] if len(parts) > 2 else ev_id
+    user = call.from_user
+
+    report = {
+        "id": f"e{int(datetime.now().timestamp())}",
+        "kind": "event",
+        "ev_id": ev_id,
+        "name": title,
+        "user_id": user.id,
+        "username": user.username or "",
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "status": "new",
+    }
+    DB_REPORTS.append(report)
+    save_state()
+
+    await call.answer("Спасибо! Сказал владельцам — проверят афишу.", show_alert=False)
+
+    who = f"@{user.username}" if user.username else str(user.id)
+    text = (
+        f"🚫 <b>Жалоба на событие</b>\n\n"
+        f"Событие: <b>{esc(title)}</b>\n"
+        f"Кто: {esc(who)}\n\n"
+        f"Убрать из афиши?"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Убрать", callback_data=f"rep_ok_{report['id']}"),
+        InlineKeyboardButton(text="↩️ Оставить", callback_data=f"rep_no_{report['id']}"),
+    ]])
+    for uid in all_owner_ids():
+        await _safe_send(uid, text, parse_mode="HTML", reply_markup=kb)
+
+
+async def handle_report_decision(call: types.CallbackQuery, data: str):
+    if not is_owner(call.from_user.id):
+        await call.answer("Решают владельцы бота.", show_alert=True)
+        return
+
+    action, rep_id = data.split("_", 2)[1], data.split("_", 2)[2]
+    report = next((r for r in DB_REPORTS if r.get("id") == rep_id), None)
+    if report is None:
+        await call.answer("Жалоба уже обработана.", show_alert=True)
+        return
+
+    name = report.get("name") or ""
+    report["status"] = "archived" if action == "ok" else "kept"
+    report["decided_by"] = call.from_user.id
+
+    if action == "ok":
+        if report.get("kind") == "place":
+            sheet = report.get("sheet") or ""
+            if not sheet:
+                _, row = _find_place_sheet(name)
+                sheet = _find_place_sheet(name)[0] or "Локации"
+            db_health.archive_add(DB_ARCHIVE, sheet, name, "жалоба жителя")
+        else:
+            # событие — прячем в архиве событий
+            ev_id = report.get("ev_id") or ""
+            for ev in EVENTS_HUB.get("events") or []:
+                if str(ev.get("id")) == str(ev_id):
+                    ev["status"] = "archived"
+                    break
+        save_state()
+        await call.answer("Убрал из выдачи.", show_alert=False)
+        result = f"✅ Убрано: <b>{esc(name)}</b>"
+    else:
+        await call.answer("Оставил как есть.", show_alert=False)
+        result = f"↩️ Оставлено: <b>{esc(name)}</b>"
+
+    try:
+        await call.message.edit_text(
+            (call.message.html_text or "") + f"\n\n{result}",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+
+@dp.message(Command("reports"))
+async def cmd_reports(message: types.Message):
+    """/reports — жалобы жителей, которые ещё ждут решения."""
+    if not is_admin(message.from_user.id):
+        return
+    pending = [r for r in DB_REPORTS if r.get("status") == "new"]
+    if not pending:
+        await message.answer("✅ Жалоб нет — всё разобрано.")
+        return
+
+    lines = [f"🚫 <b>Жалобы: {len(pending)}</b>", ""]
+    for r in pending[-15:]:
+        kind = "место" if r.get("kind") == "place" else "событие"
+        who = f"@{r['username']}" if r.get("username") else str(r.get("user_id"))
+        lines.append(f"• {esc(r.get('name', ''))} — {kind}, {esc(who)}")
+    lines.append("\nРешить можно в сообщении с жалобой выше.")
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("check_base"))
+async def cmd_check_base(message: types.Message):
+    """/check_base — проверка таблицы: пустые строки, дубли, места без адреса."""
+    if not is_admin(message.from_user.id):
+        return
+    await message.answer("Считаю… 🔎")
+    report = db_health.audit_all(all_sheets_raw(), DB_ARCHIVE)
+    await message.answer(db_health.format_audit(report)[:4000], parse_mode="HTML")
+
+
+@dp.message(Command("archive"))
+async def cmd_archive(message: types.Message):
+    """/archive Название — убрать место из выдачи (без правки таблицы)."""
+    if not is_admin(message.from_user.id):
+        return
+    query = " ".join(_cmd_args(message)).strip()
+    if not query:
+        await message.answer(
+            "Формат: <code>/archive Дельфинарий в Артбухте</code>\n"
+            "Посмотреть архив: /archived",
+            parse_mode="HTML",
+        )
+        return
+
+    hits = db_health.find_in_sheets(all_sheets_raw(), query)
+    if not hits:
+        await message.answer(f"Не нашёл «{esc(query)}» в базе.", parse_mode="HTML")
+        return
+
+    added = []
+    for sheet, row in hits[:10]:
+        name = pick(row, "Название", default=query)
+        db_health.archive_add(DB_ARCHIVE, sheet, name, "закрыто")
+        added.append(f"• {esc(name)} ({esc(sheet)})")
+    save_state()
+
+    await message.answer(
+        "🗄 <b>Убрано из выдачи</b>\n\n" + "\n".join(added) +
+        "\n\nВернуть: /unarchive Название\nСписок: /archived",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("unarchive"))
+async def cmd_unarchive(message: types.Message):
+    """/unarchive Название — вернуть место в выдачу."""
+    if not is_admin(message.from_user.id):
+        return
+    query = " ".join(_cmd_args(message)).strip()
+    if not query:
+        await message.answer("Формат: <code>/unarchive Дельфинарий</code>", parse_mode="HTML")
+        return
+    count = db_health.archive_remove(DB_ARCHIVE, query)
+    if count:
+        save_state()
+        await message.answer(f"↩️ Вернул в выдачу: {count}. Проверь через /archived")
+    else:
+        await message.answer(f"В архиве нет «{esc(query)}». Смотри /archived", parse_mode="HTML")
+
+
+@dp.message(Command("archived"))
+async def cmd_archived(message: types.Message):
+    """/archived — что сейчас убрано из выдачи."""
+    if not is_admin(message.from_user.id):
+        return
+    await message.answer(db_health.format_archived(DB_ARCHIVE)[:4000], parse_mode="HTML")
+
+
 @dp.message(Command("whoami"))
 async def cmd_whoami(message: types.Message):
     """/whoami — мой Telegram ID и роль в боте."""
@@ -3021,6 +3336,13 @@ def admin_help() -> str:
 /add_owner ID — сделать вторым владельцем (полные права)
 /add_admin ID — сделать админом (без права менять доступ)
 /del_admin ID — убрать из доступа
+
+🧹 Порядок в базе:
+/check_base — пустые строки, дубли, места без адреса
+/archive Название — убрать место из выдачи (таблица не меняется)
+/unarchive Название — вернуть обратно
+/archived — что сейчас убрано
+/reports — жалобы жителей, ждут решения
 
 📊 Аналитика и бэкапы:
 /admin — человеческая сводка City Intelligence
