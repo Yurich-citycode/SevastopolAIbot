@@ -107,6 +107,9 @@ for _oid in env_ids("OWNER_IDS") + env_ids("OWNER_ID") + env_ids("ADMIN_ID"):
         OWNER_IDS.append(_oid)
 # Первый владелец — «главный» для старых мест в коде.
 OWNER_ID = OWNER_IDS[0] if OWNER_IDS else None
+# Код приглашения: пока в настройках не появился ни один владелец,
+# любой, кто пришлёт этот код, становится владельцем. Дальше код гаснет.
+OWNER_INVITE = env_str("OWNER_INVITE")
 # Админы: ADMIN_IDS (несколько через запятую) + все владельцы.
 ADMIN_IDS: list[int] = []
 for _aid in env_ids("ADMIN_IDS") + OWNER_IDS:
@@ -3172,6 +3175,13 @@ def _id_hint() -> str:
     )
 
 
+def _invite_open() -> bool:
+    """Код приглашения работает, пока второго владельца ещё нет."""
+    if not OWNER_INVITE:
+        return False
+    return len(all_owner_ids()) <= 1
+
+
 @dp.message(Command("add_owner"))
 async def cmd_add_owner(message: types.Message):
     """/add_owner ID — сделать человека вторым владельцем с полными правами."""
@@ -3471,8 +3481,52 @@ def parse_start_payload(text: str | None) -> tuple[int | None, str | None]:
     return None, None
 
 
+async def _try_owner_invite(message: types.Message) -> bool:
+    """Если в /start пришёл код приглашения — делает человека владельцем."""
+    if not OWNER_INVITE:
+        return False
+    args = _cmd_args(message)
+    code = args[0].strip().upper() if args else ""
+    if not code or code != OWNER_INVITE.strip().upper():
+        return False
+
+    user = message.from_user
+    if is_owner(user.id):
+        await message.answer("Ты уже владелец 👑")
+        return True
+
+    if len(all_owner_ids()) > 1:
+        await message.answer("Код приглашения уже использован.")
+        return True
+
+    extra = [int(x) for x in (SETTINGS.get("extra_owners") or []) if str(x).isdigit()]
+    if user.id not in extra:
+        extra.append(user.id)
+    SETTINGS["extra_owners"] = extra
+    save_state()
+
+    create_passport_if_not_exists(user)
+    log_action(user.id, user.username or "", "OWNER_INVITE")
+
+    await message.answer(
+        f"👑 <b>Готово!</b>\n\n"
+        f"Ты теперь владелец бота — права такие же, как у Вадима.\n\n"
+        f"Проверь: /whoami и /admins\n"
+        f"Все команды: /help_admin",
+        parse_mode="HTML",
+    )
+    for uid in all_owner_ids():
+        if uid != user.id:
+            await _safe_send(uid, f"👑 Новый владелец: @{user.username or user.id} (<code>{user.id}</code>)", parse_mode="HTML")
+    return True
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
+    # Код приглашения владельца: /start CC-2AFH-PFBZ
+    if await _try_owner_invite(message):
+        return
+
     referrer_id, source = parse_start_payload(message.text)
     is_new_user = message.from_user.id not in PASSPORTS
     if referrer_id is not None:
