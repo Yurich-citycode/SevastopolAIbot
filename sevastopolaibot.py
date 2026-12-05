@@ -47,7 +47,11 @@ BASE_DIR = Path(__file__).resolve().parent
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPREADSHEET_ID = "1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"
+DEFAULT_SPREADSHEET_ID = "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"
+# Таблица переезжала: старый ID ещё может лежать в .env на сервере (или у Вадика
+# в Colab). Скачиваем по старому адресу — молча берём новый, чтобы база не
+# оставалась пустой.
+OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"}
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
@@ -100,6 +104,9 @@ load_env()
 
 TG_TOKEN = env_str("TG_TOKEN") or env_str("BOT_TOKEN")
 SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
+if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+    logger.info("SPREADSHEET_ID в настройках устарел — читаю новую таблицу %s", DEFAULT_SPREADSHEET_ID)
+    SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
 
 # Владельцы — полные права, их может быть несколько (OWNER_IDS через запятую).
 # Старые одиночные OWNER_ID и ADMIN_ID тоже понимаем.
