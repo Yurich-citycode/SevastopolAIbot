@@ -740,7 +740,9 @@ def create_passport_if_not_exists(user):
 
 
 def get_ref_link(user_id: int) -> str:
-    return f"https://t.me/SevastopolAIBot?start=ref_{user_id}"
+    """Реферальная ссылка человека. Юзернейм берётся из BOT_USERNAME — он
+    уточняется при старте из getMe, поэтому вшивать его сюда нельзя."""
+    return f"https://t.me/{BOT_USERNAME}?start=ref_{user_id}"
 
 
 REFERRAL_XP = 25
@@ -2756,7 +2758,7 @@ def sources_report() -> str:
     lines = ["📍 Источники (паспорта · дошли до 100 XP · участники CC):", ""]
     for src, (n, active, members) in sorted(stats.items(), key=lambda kv: kv[1][0], reverse=True):
         lines.append(f"{src}: {n} · {active} · {members}")
-    lines += ["", "Ссылка с меткой: https://t.me/SevastopolAIBot?start=src_метка (латиница, цифры, - и _)"]
+    lines += ["", f"Ссылка с меткой: https://t.me/{BOT_USERNAME}?start=src_метка (латиница, цифры, - и _)"]
     return "\n".join(lines)
 
 
