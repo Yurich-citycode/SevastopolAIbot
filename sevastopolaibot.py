@@ -1036,7 +1036,6 @@ def handle_book_purchased(user_id: int) -> int:
 # ────────────────────── вспомогательное ──────────────────────
 
 bot: Bot | None = None
-mirror_task = None
 cache_task: asyncio.Task | None = None
 maintenance_task: asyncio.Task | None = None
 BOT_USERNAME = "SevastopolAiBot"  # уточняется при старте из getMe
@@ -1177,15 +1176,21 @@ def translit(text: str) -> str:
     return "".join(out)
 
 
-def place_deeplink(kind: str, name: str) -> str:
+def place_deeplink(kind: str, name: str, ref_id: int | None = None) -> str:
     """Ссылка, которая открывает бота и сразу нужную карточку.
 
     kind: `f` — еда, `l` — локация, `r` — маршрут.
-    Код короткий: t.me/SevastopolAiBot?start=p_f_kofe-v-oknah
+    ref_id: если человек делится, в ссылку добавляется его номер —
+    друг заходит по ней и приносит ему реферальный бонус.
+
+    t.me/SevastopolAiBot?start=p_f_kofe-v-oknah__r123
     """
     slug = re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")[:44]
     slug = slug or "mesto"
-    return f"https://t.me/{BOT_USERNAME}?start=p_{kind}_{slug}"
+    payload = f"p_{kind}_{slug}"
+    if ref_id:
+        payload += f"__r{int(ref_id)}"
+    return f"https://t.me/{BOT_USERNAME}?start={payload}"
 
 
 def _share_button(share_text: str, link: str | None = None) -> InlineKeyboardButton:
@@ -1196,6 +1201,25 @@ def _share_button(share_text: str, link: str | None = None) -> InlineKeyboardBut
         url=f"https://t.me/share/url?url={urllib.parse.quote(url)}"
             f"&text={urllib.parse.quote(share_text)}",
     )
+
+
+def share_card_payload(kind: str, name: str, card_html: str, ref_id: int | None = None) -> str:
+    """Готовый текст для пересылки: та же карточка, что видит человек в боте.
+
+    В конце — ссылка с его номером, чтобы друг зашёл и принёс ему бонус.
+    """
+    link = place_deeplink(kind, name, ref_id=ref_id)
+    tail = f"\n\n👉 Открыть в боте: {link}"
+    body = strip_html(card_html).strip()
+    # «Показать на карте» — это ссылка, в тексте она превращается в мусор
+    body = re.sub(r"\s*—\s*🗺 Показать на карте", "", body)
+    body = re.sub(r"[ \t]+\n", "\n", body)
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    # Telegram ограничивает подпись, но текст в share/url режем мягко
+    limit = 900
+    if len(body) + len(tail) > limit:
+        body = body[: limit - len(tail) - 1].rsplit(" ", 1)[0] + "…"
+    return body + tail
 
 
 def _share_keyboard(share_text: str) -> InlineKeyboardMarkup:
@@ -1270,12 +1294,9 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if social_row:
         inline_keyboard.append(social_row)
 
-    share_text = f"🍽 {name} — Севастополь\n\n📍 {address_text}"
-    if work_time:
-        share_text += f"\n🕒 Время работы: {work_time}"
-    if phone:
-        share_text += f"\n📞 Телефон: {phone}"
-    _deep = place_deeplink("f", name)
+    # Пересылаем ту же карточку, что видит человек, плюс его реф-ссылку
+    share_text = share_card_payload("f", name, text, ref_id=user_id)
+    _deep = place_deeplink("f", name, ref_id=user_id)
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1304,7 +1325,7 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
 
 
-def create_location_carousel(places, index: int, category_key: str):
+def create_location_carousel(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Локация не найдена", None, None
     item = places[index]
@@ -1328,10 +1349,8 @@ def create_location_carousel(places, index: int, category_key: str):
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту", url=yandex_maps_url(coords))])
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_loc_{category_key}_{index}")])
 
-    share_text = f"📍 {name} — Севастополь\n\n🗺 {orientir}"
-    if coords:
-        share_text += f"\n🔗 Карта: {yandex_maps_url(coords)}"
-    _deep = place_deeplink("l", name)
+    share_text = share_card_payload("l", name, text, ref_id=user_id)
+    _deep = place_deeplink("l", name, ref_id=user_id)
     inline_keyboard.append([_share_button(share_text, _deep)])
 
     prev_index = (index - 1) % total
@@ -1352,7 +1371,7 @@ def create_location_carousel(places, index: int, category_key: str):
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
 
 
-def create_route_carousel(places, index: int, category_key: str):
+def create_route_carousel(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Маршрут не найден", None, None
     item = places[index]
@@ -1379,10 +1398,8 @@ def create_route_carousel(places, index: int, category_key: str):
     if coords:
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_rt_{category_key}_{index}")])
 
-    share_text = f"🗺 {name} — маршрут по Севастополю\n\n⏱ {duration} · {difficulty}"
-    if map_url:
-        share_text += f"\n🔗 Карта: {map_url}"
-    _deep = place_deeplink("r", name)
+    share_text = share_card_payload("r", name, text, ref_id=user_id)
+    _deep = place_deeplink("r", name, ref_id=user_id)
     inline_keyboard.append([_share_button(share_text, _deep)])
 
     prev_index = (index - 1) % total
@@ -1547,7 +1564,7 @@ def build_events_message(events):
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def create_event_carousel(events: list[dict], index: int, show_source: bool = False):
+def create_event_carousel(events: list[dict], index: int, show_source: bool = False, user_id=None):
     """Интерактивная карточка события с афишей/фото, временем, ценой и прямой кнопкой покупки билетов."""
     total = len(events)
     ev = events[index % total]
@@ -1595,12 +1612,12 @@ def create_event_carousel(events: list[dict], index: int, show_source: bool = Fa
             for cb, label in nav
         ])
 
-    share_text = f"📅 {title}\n\n{meta}"
-    if price:
-        share_text += f"\n{price}"
+    # Та же карточка, что видит человек: дата, место, цена, описание
+    share_text = strip_html(text).strip()
     if buy_url:
-        share_text += f"\n🎟 Билеты: {buy_url}"
-    share_text += f"\n\nБольше событий: https://t.me/{BOT_USERNAME}"
+        share_text += f"\n\n🎟 Билеты: {buy_url}"
+    _ev_link = f"https://t.me/{BOT_USERNAME}?start=ref_{int(user_id)}" if user_id else f"https://t.me/{BOT_USERNAME}"
+    share_text += f"\n\n👉 Вся афиша в боте: {_ev_link}"
     rows.append([_share_button(share_text)])
 
     rows.append([
@@ -1668,7 +1685,7 @@ async def show_events_menu(call: types.CallbackQuery, mode: str = "all"):
             back_kb,
         )
         return
-    text, markup, photo_ref = create_event_carousel(upcoming, 0)
+    text, markup, photo_ref = create_event_carousel(upcoming, 0, user_id=call.from_user.id)
     # добавляем фильтры первой строкой кнопок
     extra = _events_filter_kb(mode, len(upcoming))
     markup = InlineKeyboardMarkup(inline_keyboard=extra + list(markup.inline_keyboard))
@@ -1682,7 +1699,7 @@ async def show_event_page(call: types.CallbackQuery, index: int):
     if not upcoming:
         await show_events_menu(call)
         return
-    text, markup, photo_ref = create_event_carousel(upcoming, index)
+    text, markup, photo_ref = create_event_carousel(upcoming, index, user_id=call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_ref)
 
 
@@ -1723,7 +1740,7 @@ async def show_location_category(call: types.CallbackQuery, state: FSMContext, c
         await call.answer(f"Локации из категории «{category}» пока наполняются! 🌀", show_alert=True)
         return
     await state.update_data(loc_places=found)
-    text, markup, photo_url = create_location_carousel(found, 0, category)
+    text, markup, photo_url = create_location_carousel(found, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1734,7 +1751,7 @@ async def show_route_category(call: types.CallbackQuery, state: FSMContext, cate
         await call.answer(f"Маршруты типа «{category}» сейчас прокладываются! 🧭", show_alert=True)
         return
     await state.update_data(rt_places=found)
-    text, markup, photo_url = create_route_carousel(found, 0, category)
+    text, markup, photo_url = create_route_carousel(found, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
 
 
@@ -1766,14 +1783,14 @@ async def _send_carousel_page(call, text, markup, photo_url):
 async def show_location_page(call: types.CallbackQuery, state: FSMContext, category: str, index: int):
     state_data = await state.get_data()
     places = state_data.get("loc_places") or [r for r in get_places_from_sheet("Локации") if category.lower() in str(r.get("Категория", "")).lower()]
-    text, markup, photo_url = create_location_carousel(places, index, category)
+    text, markup, photo_url = create_location_carousel(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
 async def show_route_page(call: types.CallbackQuery, state: FSMContext, category: str, index: int):
     state_data = await state.get_data()
     places = state_data.get("rt_places") or [r for r in get_places_from_sheet("Маршруты") if category.lower() in str(r.get("Категория", "")).lower()]
-    text, markup, photo_url = create_route_carousel(places, index, category)
+    text, markup, photo_url = create_route_carousel(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
@@ -1974,7 +1991,7 @@ async def _random_carousel_location(call: types.CallbackQuery, state: FSMContext
         await call.answer(f"В категории «{category}» пока пусто 😔", show_alert=True)
         return
     index = random.randint(0, len(places) - 1)
-    text, markup, photo_url = create_location_carousel(places, index, category)
+    text, markup, photo_url = create_location_carousel(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
@@ -1985,7 +2002,7 @@ async def _random_carousel_route(call: types.CallbackQuery, state: FSMContext, c
         await call.answer(f"Маршрутов типа «{category}» пока нет 😔", show_alert=True)
         return
     index = random.randint(0, len(places) - 1)
-    text, markup, photo_url = create_route_carousel(places, index, category)
+    text, markup, photo_url = create_route_carousel(places, index, category, call.from_user.id)
     await _send_carousel_page(call, text, markup, photo_url)
 
 
@@ -2356,10 +2373,19 @@ async def invite_friend(message: types.Message):
     link = get_ref_link(message.from_user.id)
     passport = PASSPORTS[message.from_user.id]
     await message.answer(
-        f"🔗 <b>Твоя реферальная ссылка:</b>\n\n<code>{esc(link)}</code>\n\n"
-        f"Новый человек заходит по ней — ты получаешь <b>+{REFERRAL_XP} XP</b>\n"
-        f"Он пользуется ботом 3 дня из первых {REFERRAL_BONUS_DAYS} — ещё <b>+{REFERRAL_BONUS_XP} XP</b>\n"
-        f"Он оплатил City Code — <b>+{XP_VERIFIED_REWARDS['MEMBER_REFERRAL_PAID']} XP</b> и +{MEMBER_REFERRAL_PAID_DAYS} дней тебе, если ты участник (до {MEMBER_REFERRAL_PAID_MAX_PER_YEAR} в год)\n\n"
+        f"🔗 <b>Твоя ссылка:</b>\n\n<code>{esc(link)}</code>\n\n"
+        "<b>Как это работает</b>\n"
+        "Отправь другу любую карточку — место, локацию или событие. "
+        "Кнопка «📤 Скинуть другу» внизу каждой карточки.\n\n"
+        "Друг получает ту же карточку, что видишь ты: название, адрес, фото и карту. "
+        "Он открывает её в боте и сразу видит это место.\n\n"
+        f"<b>Что получаешь ты</b>\n"
+        f"• Он зашёл в бота первый раз — <b>+{REFERRAL_XP} XP</b>\n"
+        f"• Пользуется ботом 3 дня — ещё <b>+{REFERRAL_BONUS_XP} XP</b>\n"
+        f"• Оформил City Code — <b>+{XP_VERIFIED_REWARDS['MEMBER_REFERRAL_PAID']} XP</b> "
+        f"и +{MEMBER_REFERRAL_PAID_DAYS} дней, если ты участник "
+        f"(до {MEMBER_REFERRAL_PAID_MAX_PER_YEAR} в год)\n\n"
+        "Твоя ссылка подставляется в карточки автоматически — вручную ничего вставлять не нужно.\n\n"
         f"Сейчас у тебя: ⚡ {passport['xp']} XP",
         parse_mode="HTML",
     )
@@ -3189,8 +3215,7 @@ def admin_help() -> str:
 /guide · /check_base · /reports · /backup
 
 📅 События:
-/afisha · /scan_events · /sources · /add_source ССЫЛКА
-/mirror · /mirror_add ССЫЛКИ · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
+/afisha · /scan_events · /sources · /add_source ССЫЛКА · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
 
 📊 Аналитика:
 /admin"""
@@ -3198,7 +3223,7 @@ def admin_help() -> str:
 
 SOURCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 # Ссылка на карточку: /start p_f_kofe-v-oknah (f — еда, l — локация, r — маршрут)
-PLACE_LINK_RE = re.compile(r"^p_([flr])_(.{1,60})$")
+PLACE_LINK_RE = re.compile(r"^p_([flr])_(.+?)(?:__r(\d+))?$")
 PLACE_LINK_KINDS = {
     "f": ("food", "🍽 Где поесть"),
     "l": ("loc", "📍 Локации"),
@@ -3324,12 +3349,12 @@ async def _open_place_from_link(message: types.Message, kind: str, slug: str) ->
         category = str(row.get("Категория", "")).strip()
         places = [r for r in get_places_from_sheet("Локации") if str(r.get("Категория", "")).strip() == category]
         idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
-        text, markup, photo = create_location_carousel(places, idx, category)
+        text, markup, photo = create_location_carousel(places, idx, category, message.from_user.id)
     else:
         category = str(row.get("Категория", "")).strip()
         places = [r for r in get_places_from_sheet("Маршруты") if str(r.get("Категория", "")).strip() == category]
         idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
-        text, markup, photo = create_route_carousel(places, idx, category)
+        text, markup, photo = create_route_carousel(places, idx, category, message.from_user.id)
     await send_message_card(message, text, markup, photo, reply_keyboard=main_reply_keyboard)
     return True
 
@@ -3340,13 +3365,22 @@ async def cmd_start(message: types.Message):
     if await _try_owner_invite(message):
         return
 
-    # Ссылка на карточку: /start p_f_kofe-v-oknah
+    # Ссылка на карточку: /start p_f_kofe-v-oknah или p_f_kofe-v-oknah__r123
     _args = _cmd_args(message)
     if _args:
         _m = PLACE_LINK_RE.match(_args[0])
         if _m:
+            _card_kind, _card_slug, _ref_from_card = _m.group(1), _m.group(2), _m.group(3)
+            if _ref_from_card:
+                try:
+                    _referrer = int(_ref_from_card)
+                except ValueError:
+                    _referrer = None
+                if _referrer:
+                    _is_new = message.from_user.id not in PASSPORTS
+                    await process_referral(message.from_user.id, _referrer, is_new_user=_is_new)
             create_passport_if_not_exists(message.from_user)
-            if await _open_place_from_link(message, _m.group(1), _m.group(2)):
+            if await _open_place_from_link(message, _card_kind, _card_slug):
                 return
 
     referrer_id, source = parse_start_payload(message.text)
@@ -3857,122 +3891,6 @@ async def cmd_sources(message: types.Message):
                          disable_web_page_preview=True)
 
 
-@dp.message(Command("mirror"))
-async def cmd_mirror(message: types.Message):
-    """Автопересылка постов из каналов в свой канал: /mirror вкл | выкл | статус"""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    action = (args[0].lower() if args else "статус")
-    cfg = _mirror_cfg()
-    if action in ("вкл", "on", "start"):
-        cfg["enabled"] = True
-        save_state()
-        await message.answer(
-            "✅ Автопересылка включена.\n"
-            f"<i>Проверяю каждые {cfg['interval_min']} мин, отправляю в "
-            f"{esc(str(cfg.get('target') or env_str('MIRROR_CHAT_ID', '') or 'нигде — задай /mirror чат этот'))}</i>",
-            parse_mode="HTML",
-        )
-        return
-    if action in ("выкл", "off", "stop"):
-        cfg["enabled"] = False
-        save_state()
-        await message.answer("⏸ Автопересылка выключена.")
-        return
-    if action in ("проверить", "сейчас", "now"):
-        status = await message.answer("Проверяю каналы и отправляю...")
-        sent, info = await mirror_posts_once(force=True)
-        await status.delete()
-        await message.answer(f"📤 {info}")
-        return
-    if action in ("чат", "канал") and len(args) > 1 and args[1].lower() in ("этот", "here", "здесь"):
-        # Самый простой способ: написать команду прямо в том чате, куда пересылать
-        cfg["target"] = str(message.chat.id)
-        save_state()
-        await message.answer(
-            f"✅ Пересылаю в этот чат: <code>{message.chat.id}</code>\n"
-            f"<i>Проверить — /mirror сейчас</i>",
-            parse_mode="HTML",
-        )
-        return
-
-    if action in ("чат", "канал") and len(args) > 1:
-        cfg["target"] = args[1]
-        save_state()
-        await message.answer(
-            f"Куда пересылаю: <code>{esc(args[1])}</code>\n"
-            "<i>Бот должен быть там админом.</i>",
-            parse_mode="HTML",
-        )
-        return
-    if action == "интервал" and len(args) > 1 and args[1].isdigit():
-        cfg["interval_min"] = max(5, int(args[1]))
-        save_state()
-        await message.answer(f"⏱ Интервал: {cfg['interval_min']} мин")
-        return
-
-    sources = cfg.get("sources") or []
-    on = sum(1 for s_ in sources if s_.get("enabled", True))
-    lines = [
-        "<b>Автопересылка постов</b>",
-        f"Статус: {'🟢 включена' if cfg.get('enabled') else '⚪️ выключена'}",
-        f"Куда: <code>{esc(str(cfg.get('target') or env_str('MIRROR_CHAT_ID', '') or 'не задано'))}</code>",
-        f"Интервал: {cfg.get('interval_min', 15)} мин",
-        f"Каналов: {on} из {len(sources)}",
-        "",
-        "Команды:",
-        "<code>/mirror вкл</code> · <code>/mirror выкл</code> · <code>/mirror сейчас</code>",
-        "<code>/mirror чат этот</code> — слать в этот чат",
-        "<code>/mirror_add https://t.me/s/канал</code>",
-        "<code>/mirror канал @name</code> · <code>/mirror интервал 30</code>",
-    ]
-    for i, s_ in enumerate(sources[:20], 1):
-        mark = "🟢" if s_.get("enabled", True) else "⚪️"
-        lines.append(f"{mark} {i}. {esc(str(s_.get('title') or s_.get('url')))}")
-    await message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
-
-
-@dp.message(Command("mirror_add"))
-async def cmd_mirror_add(message: types.Message):
-    """Добавить канал в автопересылку: /mirror_add https://t.me/s/канал [Название]"""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    if not args:
-        await message.answer(
-            "Формат: <code>/mirror_add https://t.me/s/канал</code>\n"
-            "Можно пачкой: <code>/mirror_add t.me/s/a t.me/s/b t.me/s/c</code>",
-            parse_mode="HTML",
-        )
-        return
-    cfg = _mirror_cfg()
-    added = []
-    for raw in args:
-        url = raw.strip()
-        if "t.me/" not in url and not url.startswith("http"):
-            continue
-        if "t.me/" in url and "/s/" not in url:
-            url = url.replace("https://", "").replace("http://", "")
-            url = "https://" + url.replace("t.me/", "t.me/s/")
-        if not url.startswith("http"):
-            url = "https://" + url
-        if any(str(x.get("url", "")).rstrip("/") == url.rstrip("/") for x in cfg["sources"]):
-            continue
-        title = url.rstrip("/").split("/s/")[-1]
-        cfg["sources"].append({"url": url, "title": title, "enabled": True})
-        added.append(title)
-    save_state()
-    if added:
-        await message.answer(
-            f"✅ Добавил {len(added)}: {esc(', '.join(added))}\n"
-            f"<i>Всего каналов: {len(cfg['sources'])}. Проверить — /mirror сейчас</i>",
-            parse_mode="HTML",
-        )
-    else:
-        await message.answer("Ничего нового не добавил — проверь ссылки (нужны публичные каналы).")
-
-
 @dp.message(Command("add_source"))
 async def cmd_add_source(message: types.Message):
     """Добавить источник: /add_source https://t.me/s/канал  или  /add_source https://сайт.ру"""
@@ -4084,77 +4002,6 @@ async def cmd_set_pub_time(message: types.Message):
     ev["status"] = "scheduled"
     save_state()
     await message.answer(f"✅ Время выхода для «{esc(ev.get('title', ''))}» установлено на <b>{ev['publish_at']} МСК</b>.", parse_mode="HTML")
-
-
-def _mirror_cfg() -> dict:
-    """Настройки автопересылки. По умолчанию выключено — ничего не ломаем."""
-    cfg = EVENTS_HUB.setdefault("mirror", {})
-    cfg.setdefault("enabled", False)
-    cfg.setdefault("sources", [])
-    cfg.setdefault("seen", [])
-    cfg.setdefault("interval_min", 15)
-    # По умолчанию — отдельный служебный чат (его ID задаётся в /mirror чат),
-    # а не публичный канал: перепосты не должны смешиваться с афишами.
-    cfg.setdefault("target", "")
-    return cfg
-
-
-async def mirror_posts_once(force: bool = False) -> tuple[int, str]:
-    """Забирает свежие посты из каналов и пересылает их в твой канал.
-
-    Возвращает (сколько ушло, пояснение). Копия поста отправляется ботом
-    с фото и ссылкой на оригинал — то, чего не может обычная кнопка «поделиться».
-    """
-    cfg = _mirror_cfg()
-    if not cfg.get("enabled") and not force:
-        return 0, "Автопересылка выключена"
-    if bot is None:
-        return 0, "Бот не запущен"
-    loop = asyncio.get_running_loop()
-    try:
-        posts = await loop.run_in_executor(None, events_hub.collect_new_posts, EVENTS_HUB, 3, 20)
-    except Exception as e:
-        return 0, f"Ошибка сбора: {e}"
-    if not posts:
-        return 0, "Новых постов нет"
-
-    target = cfg.get("target") or env_str("MIRROR_CHAT_ID", "")
-    if not target:
-        return 0, "Не задан чат: пришли /mirror чат <ID или @ник>"
-    sent = 0
-    for p in posts:
-        text = p["text"]
-        if len(text) > 900:
-            text = text[:900].rsplit(" ", 1)[0] + "…"
-        caption = f"{text}\n\n<a href=\"{p['url']}\">Источник: {esc(p['channel'])}</a>"
-        try:
-            if p.get("photo"):
-                await bot.send_photo(target, p["photo"], caption=caption, parse_mode="HTML")
-            else:
-                await bot.send_message(target, caption, parse_mode="HTML", disable_web_page_preview=False)
-            sent += 1
-            events_hub.mark_posts_seen(EVENTS_HUB, [p])
-        except Exception as e:
-            logger.warning("Не удалось переслать пост %s: %s", p.get("url"), e)
-    if sent:
-        save_state()
-    return sent, f"Отправлено {sent} из {len(posts)}"
-
-
-async def mirror_loop():
-    """Раз в interval_min минут проверяет каналы. Тихо, с логом."""
-    await asyncio.sleep(90)
-    while True:
-        try:
-            cfg = _mirror_cfg()
-            if cfg.get("enabled") and cfg.get("sources"):
-                sent, info = await mirror_posts_once()
-                if sent:
-                    logger.info("Автопересылка: %s", info)
-        except Exception as e:
-            logger.error("Ошибка в mirror_loop: %s", e)
-        interval = max(5, int(_mirror_cfg().get("interval_min") or 15))
-        await asyncio.sleep(interval * 60)
 
 
 async def events_autopilot_loop():
@@ -4270,11 +4117,10 @@ async def main():
         logger.warning("Не удалось загрузить таблицу при старте: %s", e)
         logger.info("Бот стартует, кэш обновится в фоне")
 
-    global cache_task, maintenance_task, autopilot_task, mirror_task, BOT_USERNAME, BOT_SIGNATURE
+    global cache_task, maintenance_task, autopilot_task, BOT_USERNAME, BOT_SIGNATURE
     cache_task = asyncio.create_task(update_sheets_cache())
     maintenance_task = asyncio.create_task(daily_maintenance())
     autopilot_task = asyncio.create_task(events_autopilot_loop())
-    mirror_task = asyncio.create_task(mirror_loop())
     # Своё имя (@username) берём у Telegram, а не из константы: тогда подпись
     # и ссылки на карточки не разъедутся, если бота переименуют.
     try:
