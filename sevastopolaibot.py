@@ -1193,37 +1193,113 @@ def place_deeplink(kind: str, name: str, ref_id: int | None = None) -> str:
     return f"https://t.me/{BOT_USERNAME}?start={payload}"
 
 
-def _share_button(share_text: str, link: str | None = None) -> InlineKeyboardButton:
-    """Кнопка «скинуть другу»: открывает выбор чата с готовым текстом и ссылкой."""
-    url = link or f"https://t.me/{BOT_USERNAME}"
-    return InlineKeyboardButton(
-        text="📤 Скинуть другу",
-        url=f"https://t.me/share/url?url={urllib.parse.quote(url)}"
-            f"&text={urllib.parse.quote(share_text)}",
-    )
+SHARE_CODE_RE = re.compile(r"__r(\d+)$")
 
 
-def share_card_payload(kind: str, name: str, card_html: str, ref_id: int | None = None) -> str:
-    """Готовый текст для пересылки: та же карточка, что видит человек в боте.
+def _short_hash(text: str) -> str:
+    """Короткий код карточки: по нему бот находит ИМЕННО эту запись, без путаницы."""
+    import hashlib
+    return hashlib.sha1(str(text).encode("utf-8")).hexdigest()[:8]
 
-    В конце — ссылка с его номером, чтобы друг зашёл и принёс ему бонус.
+
+def _share_button(kind: str, item: dict) -> InlineKeyboardButton:
+    """«Скинуть другу» — бот присылает готовую карточку, её и пересылают.
+
+    Ссылка t.me/share/url не умеет отдавать фото: Telegram передаёт только
+    текст. Поэтому кнопка просит бота собрать отдельную карточку с картинкой,
+    кнопкой на карту и реф-ссылкой — такую уже можно переслать с фото.
     """
+    if kind == "e":
+        key = str(item.get("id") or "")[:10]
+    else:
+        name = pick(item, "Название", default="Место")
+        key = _short_hash(f"{name}|{pick(item, 'Адрес')}")
+    return InlineKeyboardButton(text="📤 Скинуть другу", callback_data=f"share_{kind}_{key}")
+
+
+def share_event_text(ev: dict, ref_id: int | None = None) -> str:
+    """Текст карточки события для пересылки — чисто и с реф-ссылкой."""
+    title = clean_field(ev.get("title") or pick(ev, "Название") or "Событие")
+    when = clean_field(events_hub.format_human_date(
+        str(ev.get("date") or pick(ev, "Дата") or "")[:10],
+        ev.get("time") or pick(ev, "Время") or "",
+    ))
+    place = clean_field(ev.get("place") or pick(ev, "Место"))
+    if place.lower() in ("севастополь", "nan", "none"):
+        place = ""
+    price = clean_field(ev.get("price"))
+    desc = clean_bullets(ev.get("description") or pick(ev, "Описание"))
+
+    blocks = []
+    if when or place:
+        blocks.append(" · ".join(x for x in (when, place) if x))
+    if price:
+        blocks.append(f"🎟 {price}")
+    if desc:
+        blocks.append(f"💬 {desc}")
+    if ev.get("buy_url"):
+        blocks.append(f"🎟 Билеты: {clean_url(ev['buy_url'])}")
+
+    link = f"https://t.me/{BOT_USERNAME}?start=ref_{int(ref_id)}" if ref_id else f"https://t.me/{BOT_USERNAME}"
+    body = f"🎭 {title}"
+    if blocks:
+        body += "\n\n" + "\n\n".join(blocks)
+    body += f"\n\nСмотреть в боте → {link}"
+    return body
+
+
+def share_card_text(kind: str, item: dict, ref_id: int | None = None) -> str:
+    """Текст карточки для пересылки другу — та же инфа, но ровно и с реф-ссылкой.
+
+    Экран в боте и текст для друга — разные вещи: на экране важна красота
+    с кнопками, в пересылке — чтобы читалось в чужом чате с телефона.
+    Поэтому здесь один и тот же порядок: название, что это, адрес, часы, описание.
+    """
+    name = clean_field(pick(item, "Название", default="Место"))
+    address = clean_field(pick(item, "Адрес"))
+    district = clean_field(pick(item, "Район"))
+    coords = pick(item, "Координаты")
+    phone = clean_field(pick(item, "Телефон"))
+    work_time = clean_field(pick(item, *WORK_TIME_KEYS), multiline=True)
+    description = clean_bullets(pick(item, "Описание"))
+    orientir = clean_field(pick(item, "Ориентир"))
+    duration = clean_field(
+        pick(item, "Длительность", "Длина", "Длина/Время", "Время", "Протяженность")
+    )
+    difficulty = clean_field(pick(item, "Сложность"))
+
+    blocks: list[str] = []
+
+    if kind == "f":
+        head = f"☕️ {name}"
+        where = f"{address} ({district})" if district else address
+        if where:
+            blocks.append(f"📍 {where}")
+        if phone:
+            blocks.append(f"📞 {phone}")
+        if work_time:
+            blocks.append(f"🕒 {work_time}")
+    elif kind == "l":
+        head = f"📍 {name}"
+        if orientir:
+            blocks.append(f"🗺 {orientir}")
+    else:
+        head = f"🗺 {name}"
+        meta = " · ".join(x for x in (duration, difficulty) if x)
+        if meta:
+            blocks.append(f"⏱ {meta}")
+
+    if description:
+        blocks.append(f"💬 {description}")
+
     link = place_deeplink(kind, name, ref_id=ref_id)
-    tail = f"\n\n👉 Открыть в боте: {link}"
-    body = strip_html(card_html).strip()
-    # «Показать на карте» — это ссылка, в тексте она превращается в мусор
-    body = re.sub(r"\s*—\s*🗺 Показать на карте", "", body)
-    body = re.sub(r"[ \t]+\n", "\n", body)
-    body = re.sub(r"\n{3,}", "\n\n", body)
-    # Telegram ограничивает подпись, но текст в share/url режем мягко
-    limit = 900
-    if len(body) + len(tail) > limit:
-        body = body[: limit - len(tail) - 1].rsplit(" ", 1)[0] + "…"
-    return body + tail
+    tail = f"Смотреть в боте → {link}"
 
-
-def _share_keyboard(share_text: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[_share_button(share_text)]])
+    body = head
+    if blocks:
+        body += "\n\n" + "\n\n".join(blocks)
+    body += "\n\n" + tail
+    return body
 
 
 def _copy_link_button(link: str | None = None) -> InlineKeyboardButton | None:
@@ -1237,6 +1313,57 @@ def _copy_link_button(link: str | None = None) -> InlineKeyboardButton | None:
     return InlineKeyboardButton(text="🔗 Скопировать ссылку", copy_text={"text": link})
 
 
+# Эмодзи и мусор, которые люди ставят прямо в ячейки таблицы.
+# Бот рисует свои иконки, поэтому чужие надо убрать — иначе «📍 📍 Адрес».
+_FIELD_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2460-\u24FF"
+    "\u2500-\u27BF\u2900-\u297F\u2B00-\u2BFF\u3030\u303D\u3297\u3299"
+    "\uFE0F\u20E3\u2122\u2139]+"
+)
+
+
+def clean_field(value, *, multiline: bool = False) -> str:
+    """Убирает эмодзи и лишние пробелы из ячейки таблицы.
+
+    multiline=True — сохраняет переводы строк (для описаний и графиков),
+    иначе всё схлопывается в одну строку.
+    """
+    text = str(value or "")
+    if text.strip().lower() in ("nan", "none", "nat"):
+        return ""
+    text = _FIELD_EMOJI_RE.sub(" ", text)
+    text = text.replace("\u00a0", " ")
+    if multiline:
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.split("\n")]
+        lines = [ln for ln in lines if ln]
+        return "\n".join(lines).strip()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def clean_bullets(value) -> str:
+    """Описание списком: убирает маркеры-галочки и аккуратно перечисляет.
+
+    «✔️Кофе... \n✔️ Уникальные...» → «• Кофе...\n• Уникальные...»
+    """
+    text = str(value or "")
+    if text.strip().lower() in ("nan", "none", "nat"):
+        return ""
+    lines = []
+    for raw in text.replace("\u00a0", " ").split("\n"):
+        # Снимаем только маркеры-галочки в начале строки: стрелки «→» и тире
+        # внутри текста — часть смысла, их трогать нельзя.
+        ln = re.sub(r"^[\s\u2705\u2714\u2611\u2713\u270E\u2022\-–—*·.✓✔️\uFE0F]+", "", raw)
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if ln:
+            lines.append(ln)
+    if not lines:
+        return ""
+    # один пункт — просто текст, несколько — маркированный список
+    if len(lines) == 1:
+        return lines[0]
+    return "\n".join(f"• {ln}" for ln in lines)
+
+
 def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Заведение не найдено", None, None
@@ -1245,12 +1372,13 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     name = pick(item, "Название", default="Без названия")
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    address = pick(item, "Адрес", default="Адрес не указан")
-    district = pick(item, "Район")
+    # Чистим ячейки от чужих эмодзи — свои иконки бот рисует сам
+    description = clean_bullets(pick(item, "Описание"))
+    address = clean_field(pick(item, "Адрес")) or "Адрес не указан"
+    district = clean_field(pick(item, "Район"))
     coords = pick(item, "Координаты")
-    phone = pick(item, "Телефон")
-    work_time = pick(item, *WORK_TIME_KEYS)
+    phone = clean_field(pick(item, "Телефон"))
+    work_time = clean_field(pick(item, *WORK_TIME_KEYS), multiline=True)
 
     distance_block = ""
     if "distance" in item:
@@ -1261,18 +1389,19 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
             distance_block = f"\n📍 <b>Расстояние до вас:</b> ~{dist / 1000:.1f} км"
 
     address_text = f"{address} ({district})" if district else address
+    # Карточка: заголовок, пустая строка, потом блоки по одной строке на факт
     if coords:
-        address_block = f"📍 <b>Адрес:</b> {esc(address_text)} — <a href='{yandex_maps_url(coords)}'>🗺 Показать на карте</a>{distance_block}"
+        address_line = f"📍 {esc(address_text)}\n🗺 <a href='{yandex_maps_url(coords)}'>Показать на карте</a>"
     else:
-        address_block = f"📍 <b>Адрес:</b> {esc(address_text)}{distance_block}"
+        address_line = f"📍 {esc(address_text)}"
 
-    head = f"<b>{esc(name)}</b>\n\n{address_block}\n\n"
+    head = f"<b>{esc(name)}</b>\n\n{address_line}{distance_block}\n"
     if work_time:
-        head += f"🕒 <b>Время работы:</b> {esc(work_time)}\n\n"
+        head += f"\n🕒 {esc(work_time)}\n"
     if phone:
-        head += f"📞 <b>Телефон:</b> {esc(phone)}\n\n"
+        head += f"\n📞 {esc(phone)}\n"
 
-    desc_prefix = "💬 <b>О заведении:</b>\n"
+    desc_prefix = "💬 О заведении:\n"
     if photo_url:
         text = fit_caption(head, description, desc_prefix)
     else:
@@ -1294,8 +1423,6 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if social_row:
         inline_keyboard.append(social_row)
 
-    # Пересылаем ту же карточку, что видит человек, плюс его реф-ссылку
-    share_text = share_card_payload("f", name, text, ref_id=user_id)
     _deep = place_deeplink("f", name, ref_id=user_id)
 
     prev_index = (index - 1) % total
@@ -1313,7 +1440,7 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
         text="🚫 Этого больше нет",
         callback_data=check_callback_data(f"report_place|{_report_name}"),
     )])
-    inline_keyboard.append([_share_button(share_text, _deep)])
+    inline_keyboard.append([_share_button("f", item)])
     _link_btn = _copy_link_button(_deep)
     if _link_btn:
         inline_keyboard.append([_link_btn])
@@ -1349,9 +1476,8 @@ def create_location_carousel(places, index: int, category_key: str, user_id=None
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту", url=yandex_maps_url(coords))])
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_loc_{category_key}_{index}")])
 
-    share_text = share_card_payload("l", name, text, ref_id=user_id)
     _deep = place_deeplink("l", name, ref_id=user_id)
-    inline_keyboard.append([_share_button(share_text, _deep)])
+    inline_keyboard.append([_share_button("l", item)])
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1398,9 +1524,8 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
     if coords:
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_rt_{category_key}_{index}")])
 
-    share_text = share_card_payload("r", name, text, ref_id=user_id)
     _deep = place_deeplink("r", name, ref_id=user_id)
-    inline_keyboard.append([_share_button(share_text, _deep)])
+    inline_keyboard.append([_share_button("r", item)])
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1574,21 +1699,22 @@ def create_event_carousel(events: list[dict], index: int, show_source: bool = Fa
     place = ev.get("place") or pick(ev, "Место", default="Севастополь")
     price = ev.get("price") or ""
     cat = ev.get("category") or pick(ev, "Категория", default="Афиша")
-    desc = ev.get("description") or pick(ev, "Описание")
+    desc = clean_bullets(ev.get("description") or pick(ev, "Описание"))
     photo = ev.get("photo") or clean_url(pick(ev, "Ссылка на афишу"))
     buy_url = clean_url(ev.get("buy_url") or pick(ev, "Купить"))
 
     when_human = events_hub.format_human_date(str(ev_date)[:10], ev_time)
     # Лаконичная шапка: название, потом одна строка «когда · где», потом цена
-    meta = when_human
-    if place and str(place).strip().lower() not in ("севастополь", ""):
-        meta += f" · {place}"
-    head_lines = [f"<b>{esc(title)}</b>", "", f"{esc(meta)}"]
+    meta = clean_field(when_human)
+    place_clean = clean_field(place)
+    if place_clean and place_clean.lower() not in ("севастополь", ""):
+        meta += f" · {place_clean}"
+    head_lines = [f"<b>{esc(title)}</b>", "", f"🕐 {esc(meta)}"]
     if price:
-        head_lines.append(f"{esc(price)}")
+        head_lines.append(f"🎟 {esc(price)}")
     head = "\n".join(head_lines) + "\n\n"
 
-    desc_prefix = "📝 <b>О событии:</b>\n"
+    desc_prefix = "📝 О событии:\n"
     # Источник — служебная информация, её видит только админ.
     src_label = _event_source_label(ev) if show_source else ""
     src_block = f"\n\n<i>Источник: {esc(src_label)}</i>" if src_label else ""
@@ -1613,12 +1739,7 @@ def create_event_carousel(events: list[dict], index: int, show_source: bool = Fa
         ])
 
     # Та же карточка, что видит человек: дата, место, цена, описание
-    share_text = strip_html(text).strip()
-    if buy_url:
-        share_text += f"\n\n🎟 Билеты: {buy_url}"
-    _ev_link = f"https://t.me/{BOT_USERNAME}?start=ref_{int(user_id)}" if user_id else f"https://t.me/{BOT_USERNAME}"
-    share_text += f"\n\n👉 Вся афиша в боте: {_ev_link}"
-    rows.append([_share_button(share_text)])
+    rows.append([_share_button("e", ev)])
 
     rows.append([
         InlineKeyboardButton(text="Списком", callback_data="ev_list_all"),
@@ -1753,6 +1874,85 @@ async def show_route_category(call: types.CallbackQuery, state: FSMContext, cate
     await state.update_data(rt_places=found)
     text, markup, photo_url = create_route_carousel(found, 0, category, call.from_user.id)
     await send_card(call, text, markup, photo_url)
+
+
+async def send_share_card(call: types.CallbackQuery, payload: str):
+    """Присылает отдельную карточку, готовую к пересылке — с фото и реф-ссылкой.
+
+    payload: «f_kofe-v-oknah» (f — еда, l — локация, r — маршрут, e — событие).
+    """
+    kind, _, key = payload.partition("_")
+    if kind not in ("f", "l", "r", "e"):
+        await call.answer("Карточка не найдена", show_alert=True)
+        return
+
+    if kind == "e":
+        feed = events_hub.get_approved_upcoming_events(
+            EVENTS_HUB, get_places_from_sheet("События"))
+        ev = next((e for e in feed if str(e.get("id")) == key), None)
+        if not ev:
+            await call.answer("Событие уже прошло 😔", show_alert=True)
+            return
+        text = share_event_text(ev, ref_id=call.from_user.id)
+        photo = clean_url(ev.get("photo") or pick(ev, "Ссылка на афишу"))
+        photo = photo if photo.startswith("http") else ""
+        buttons = []
+        buy = clean_url(ev.get("buy_url") or "")
+        if buy:
+            buttons.append([InlineKeyboardButton(text="🎟 Билеты", url=buy)])
+        buttons.append([InlineKeyboardButton(
+            text="🔗 Скопировать ссылку",
+            copy_text={"text": f"https://t.me/{BOT_USERNAME}?start=ref_{int(call.from_user.id)}"},
+        )])
+        markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+        try:
+            if photo:
+                await call.message.answer_photo(photo=photo, caption=text, reply_markup=markup, parse_mode="HTML")
+            else:
+                await call.message.answer(text, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as e:
+            logger.warning("send_share_card(event) failed: %s", e)
+            await call.message.answer(strip_html(text)[:1000], reply_markup=markup)
+        await call.message.answer("👆 Перешли это другу — фото, дата и твоя ссылка внутри.")
+        await call.answer()
+        return
+
+    rows = list(TABLE_CACHE.get("Где поесть", [])) if kind == "f" else list(
+        TABLE_CACHE.get({"l": "Локации", "r": "Маршруты"}[kind], []))
+    row = next((r for r in rows
+                if _short_hash(f"{pick(r, 'Название')}|{pick(r, 'Адрес')}") == key), None)
+    if not row:
+        await call.answer("Не нашёл это место 😔", show_alert=True)
+        return
+
+    text = share_card_text(kind, row, ref_id=call.from_user.id)
+    photo = clean_url(pick(row, "Ссылка на фото"))
+    photo = photo if is_direct_image_url(photo) else ""
+    coords = pick(row, "Координаты")
+
+    buttons = []
+    if coords:
+        buttons.append([InlineKeyboardButton(text="🗺 Открыть на карте", url=yandex_maps_url(coords))])
+    buttons.append([InlineKeyboardButton(
+        text="🔗 Скопировать ссылку",
+        copy_text={"text": place_deeplink(kind, pick(row, "Название", default="Место"), ref_id=call.from_user.id)},
+    )])
+    markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+
+    hint = "👆 Это твоя карточка — перешли её другу. Фото, адрес и твоя ссылка внутри."
+    try:
+        if photo:
+            await call.message.answer_photo(photo=photo, caption=text, reply_markup=markup, parse_mode="HTML")
+        else:
+            await call.message.answer(text, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as e:
+        logger.warning("send_share_card failed: %s", e)
+        await call.message.answer(strip_html(text)[:1000], reply_markup=markup)
+    try:
+        await call.message.answer(hint)
+    except Exception:
+        pass
+    await call.answer()
 
 
 async def _send_carousel_page(call, text, markup, photo_url):
@@ -2262,6 +2462,10 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         log_action(call.from_user.id, call.from_user.username, "NEARBY_FOOD")
         award_activity_xp(call.from_user, "NEARBY_FOOD")
         await show_nearby_food(call, state, place_type, category, index)
+
+    elif data.startswith("share_"):
+        # Бот собирает карточку для пересылки: с фото, картой и реф-ссылкой
+        await send_share_card(call, data[6:])
 
     elif data.startswith("page_"):
         parts = data.split("_")
@@ -3247,8 +3451,12 @@ def _slug_of_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")
 
 
-def find_by_deeplink(slug: str, kind: str) -> dict | None:
-    """Ищет карточку по коду из ссылки: точное совпадение, потом по вхождению."""
+def find_by_deeplink(slug: str, kind: str, address: str = "") -> dict | None:
+    """Ищет карточку по коду из ссылки.
+
+    У сети бывает несколько точек с одним названием («Кофе в Окнах» — 8 адресов),
+    поэтому при совпадении названия уточняем по адресу, если он есть.
+    """
     sheet = {"f": None, "l": "Локации", "r": "Маршруты"}[kind]
     rows = list(TABLE_CACHE.get("Где поесть", [])) if kind == "f" else list(TABLE_CACHE.get(sheet, []))
     if not rows:
@@ -3256,6 +3464,11 @@ def find_by_deeplink(slug: str, kind: str) -> dict | None:
     key = slug.strip("-").lower()
     exact = [r for r in rows if _slug_of_name(pick(r, "Название")) == key]
     if exact:
+        if address:
+            want = _norm_name(address)
+            same = [r for r in exact if _norm_name(pick(r, "Адрес")) == want]
+            if same:
+                return same[0]
         return exact[0]
     starts = [r for r in rows if _slug_of_name(pick(r, "Название")).startswith(key)]
     if starts:

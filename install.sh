@@ -8,7 +8,7 @@
 # обновляет код и перезапускает бота: токен, паспорта и бэкапы не трогает.
 # Перенос с компьютера или Colab: кладу старый bot_state.json рядом с install.sh.
 #
-# Без вопросов:  sudo TG_TOKEN=... OWNER_ID=... ADMIN_IDS=111,222 bash install.sh
+# Без вопросов:  sudo TG_TOKEN=... ADMIN_ID=... bash install.sh
 # Удалить бота:  sudo bash install.sh --uninstall   (данные в /var/lib остаются)
 set -euo pipefail
 
@@ -39,7 +39,7 @@ say "1/5 Python и пакеты системы"
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq || true
-  apt-get install -y -qq python3 python3-venv python3-pip ca-certificates fonts-dejavu-core >/dev/null
+  apt-get install -y -qq python3 python3-venv python3-pip ca-certificates >/dev/null
 fi
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "Нужен Python 3.10 или новее."
 
@@ -79,7 +79,7 @@ PY
 if [ -f "$ENV_FILE" ]; then
   echo "Уже есть — оставляю как есть. Поменять: sudo nano $ENV_FILE"
 else
-  TOKEN="${TG_TOKEN:-}"; ADMIN="${OWNER_ID:-${ADMIN_ID:-}}"; ADMINS="${ADMIN_IDS:-}"
+  TOKEN="${TG_TOKEN:-}"; ADMIN="${ADMIN_ID:-}"
   while [ -z "$TOKEN" ]; do
     read -r -s -p "TG_TOKEN (из @BotFather, на экране не видно): " TOKEN </dev/tty; echo
     if [ -n "$TOKEN" ] && ! check_token "$TOKEN"; then
@@ -88,16 +88,12 @@ else
     fi
   done
   until [[ "$ADMIN" =~ ^[0-9]+$ ]]; do
-    read -r -p "Твой Telegram ID, владелец (число из @userinfobot): " ADMIN </dev/tty
+    read -r -p "ADMIN_ID (число из @userinfobot): " ADMIN </dev/tty
   done
-  if [ -z "$ADMINS" ]; then
-    read -r -p "Ещё админы через запятую (можно пропустить): " ADMINS </dev/tty
-  fi
   umask 077
   {
     echo "TG_TOKEN=$TOKEN"
-    echo "OWNER_ID=$ADMIN"
-    echo "ADMIN_IDS=$ADMINS"
+    echo "ADMIN_ID=$ADMIN"
     echo "STATE_FILE=$DATA_DIR/bot_state.json"
     echo "BACKUP_DIR=$DATA_DIR/backups"
     echo "# Места в клубе и «Основатели» меняются прямо в боте: /seats 45, /founders on"
