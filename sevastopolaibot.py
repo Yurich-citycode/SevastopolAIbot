@@ -1040,7 +1040,7 @@ mirror_task = None
 cache_task: asyncio.Task | None = None
 maintenance_task: asyncio.Task | None = None
 BOT_USERNAME = "SevastopolAiBot"  # уточняется при старте из getMe
-BOT_SIGNATURE = f"\n\n—— {BOT_USERNAME}"  # обновляется вместе с BOT_USERNAME
+BOT_SIGNATURE = f"\n\nБольше мест и афиш Севастополя:\nhttps://t.me/{BOT_USERNAME}"
 dp = Dispatcher()
 
 # живая карта: свои маршруты «быстрый» и «живой» из локального сервиса.
@@ -1270,12 +1270,11 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if social_row:
         inline_keyboard.append(social_row)
 
-    share_text = f"🔥 Нашёл классное место в Севастополе: «{name}»\n\n📍 Адрес: {address_text}"
+    share_text = f"🍽 {name} — Севастополь\n\n📍 {address_text}"
     if work_time:
         share_text += f"\n🕒 Время работы: {work_time}"
     if phone:
         share_text += f"\n📞 Телефон: {phone}"
-    share_text += BOT_SIGNATURE
     _deep = place_deeplink("f", name)
 
     prev_index = (index - 1) % total
@@ -1329,10 +1328,9 @@ def create_location_carousel(places, index: int, category_key: str):
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту", url=yandex_maps_url(coords))])
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_loc_{category_key}_{index}")])
 
-    share_text = f"📍 Крутая локация в Севастополе: «{name}»\n\n🗺 Ориентир: {orientir}"
+    share_text = f"📍 {name} — Севастополь\n\n🗺 {orientir}"
     if coords:
         share_text += f"\n🔗 Карта: {yandex_maps_url(coords)}"
-    share_text += BOT_SIGNATURE
     _deep = place_deeplink("l", name)
     inline_keyboard.append([_share_button(share_text, _deep)])
 
@@ -1381,10 +1379,9 @@ def create_route_carousel(places, index: int, category_key: str):
     if coords:
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_rt_{category_key}_{index}")])
 
-    share_text = f"🗺 Маршрут в Севастополе: «{name}»\n\n⏱ Длина/Время: {duration}\n📊 Сложность: {difficulty}"
+    share_text = f"🗺 {name} — маршрут по Севастополю\n\n⏱ {duration} · {difficulty}"
     if map_url:
         share_text += f"\n🔗 Карта: {map_url}"
-    share_text += BOT_SIGNATURE
     _deep = place_deeplink("r", name)
     inline_keyboard.append([_share_button(share_text, _deep)])
 
@@ -1550,7 +1547,7 @@ def build_events_message(events):
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def create_event_carousel(events: list[dict], index: int):
+def create_event_carousel(events: list[dict], index: int, show_source: bool = False):
     """Интерактивная карточка события с афишей/фото, временем, ценой и прямой кнопкой покупки билетов."""
     total = len(events)
     ev = events[index % total]
@@ -1575,7 +1572,8 @@ def create_event_carousel(events: list[dict], index: int):
     head = "\n".join(head_lines) + "\n\n"
 
     desc_prefix = "📝 <b>О событии:</b>\n"
-    src_label = _event_source_label(ev)
+    # Источник — служебная информация, её видит только админ.
+    src_label = _event_source_label(ev) if show_source else ""
     src_block = f"\n\n<i>Источник: {esc(src_label)}</i>" if src_label else ""
     if photo:
         text = fit_caption(head, desc, desc_prefix) + src_block
@@ -1602,7 +1600,7 @@ def create_event_carousel(events: list[dict], index: int):
         share_text += f"\n{price}"
     if buy_url:
         share_text += f"\n🎟 Билеты: {buy_url}"
-    share_text += BOT_SIGNATURE
+    share_text += f"\n\nБольше событий: https://t.me/{BOT_USERNAME}"
     rows.append([_share_button(share_text)])
 
     rows.append([
@@ -3872,7 +3870,8 @@ async def cmd_mirror(message: types.Message):
         save_state()
         await message.answer(
             "✅ Автопересылка включена.\n"
-            f"<i>Проверяю каждые {cfg['interval_min']} мин, отправляю в {esc(cfg.get('target') or CHANNEL_ID)}</i>",
+            f"<i>Проверяю каждые {cfg['interval_min']} мин, отправляю в "
+            f"{esc(str(cfg.get('target') or env_str('MIRROR_CHAT_ID', '') or 'нигде — задай /mirror чат этот'))}</i>",
             parse_mode="HTML",
         )
         return
@@ -3887,10 +3886,25 @@ async def cmd_mirror(message: types.Message):
         await status.delete()
         await message.answer(f"📤 {info}")
         return
-    if action == "канал" and len(args) > 1:
+    if action in ("чат", "канал") and len(args) > 1 and args[1].lower() in ("этот", "here", "здесь"):
+        # Самый простой способ: написать команду прямо в том чате, куда пересылать
+        cfg["target"] = str(message.chat.id)
+        save_state()
+        await message.answer(
+            f"✅ Пересылаю в этот чат: <code>{message.chat.id}</code>\n"
+            f"<i>Проверить — /mirror сейчас</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    if action in ("чат", "канал") and len(args) > 1:
         cfg["target"] = args[1]
         save_state()
-        await message.answer(f"Куда пересылаю: <code>{esc(args[1])}</code>", parse_mode="HTML")
+        await message.answer(
+            f"Куда пересылаю: <code>{esc(args[1])}</code>\n"
+            "<i>Бот должен быть там админом.</i>",
+            parse_mode="HTML",
+        )
         return
     if action == "интервал" and len(args) > 1 and args[1].isdigit():
         cfg["interval_min"] = max(5, int(args[1]))
@@ -3903,12 +3917,13 @@ async def cmd_mirror(message: types.Message):
     lines = [
         "<b>Автопересылка постов</b>",
         f"Статус: {'🟢 включена' if cfg.get('enabled') else '⚪️ выключена'}",
-        f"Куда: <code>{esc(cfg.get('target') or CHANNEL_ID)}</code>",
+        f"Куда: <code>{esc(str(cfg.get('target') or env_str('MIRROR_CHAT_ID', '') or 'не задано'))}</code>",
         f"Интервал: {cfg.get('interval_min', 15)} мин",
         f"Каналов: {on} из {len(sources)}",
         "",
         "Команды:",
         "<code>/mirror вкл</code> · <code>/mirror выкл</code> · <code>/mirror сейчас</code>",
+        "<code>/mirror чат этот</code> — слать в этот чат",
         "<code>/mirror_add https://t.me/s/канал</code>",
         "<code>/mirror канал @name</code> · <code>/mirror интервал 30</code>",
     ]
@@ -4078,6 +4093,9 @@ def _mirror_cfg() -> dict:
     cfg.setdefault("sources", [])
     cfg.setdefault("seen", [])
     cfg.setdefault("interval_min", 15)
+    # По умолчанию — отдельный служебный чат (его ID задаётся в /mirror чат),
+    # а не публичный канал: перепосты не должны смешиваться с афишами.
+    cfg.setdefault("target", "")
     return cfg
 
 
@@ -4100,7 +4118,9 @@ async def mirror_posts_once(force: bool = False) -> tuple[int, str]:
     if not posts:
         return 0, "Новых постов нет"
 
-    target = cfg.get("target") or CHANNEL_ID
+    target = cfg.get("target") or env_str("MIRROR_CHAT_ID", "")
+    if not target:
+        return 0, "Не задан чат: пришли /mirror чат <ID или @ник>"
     sent = 0
     for p in posts:
         text = p["text"]
@@ -4261,7 +4281,7 @@ async def main():
         me = await bot.get_me()
         if me.username:
             BOT_USERNAME = me.username
-            BOT_SIGNATURE = f"\n\n—— @{BOT_USERNAME}"
+            BOT_SIGNATURE = f"\n\nБольше мест и афиш Севастополя:\nhttps://t.me/{BOT_USERNAME}"
             logger.info("Бот: @%s", BOT_USERNAME)
     except Exception as e:
         logger.warning("Не получил username бота (%s) — остаётся %s", e, BOT_USERNAME)
