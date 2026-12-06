@@ -1036,8 +1036,11 @@ def handle_book_purchased(user_id: int) -> int:
 # ────────────────────── вспомогательное ──────────────────────
 
 bot: Bot | None = None
+mirror_task = None
 cache_task: asyncio.Task | None = None
 maintenance_task: asyncio.Task | None = None
+BOT_USERNAME = "SevastopolAiBot"  # уточняется при старте из getMe
+BOT_SIGNATURE = f"\n\n—— {BOT_USERNAME}"  # обновляется вместе с BOT_USERNAME
 dp = Dispatcher()
 
 # живая карта: свои маршруты «быстрый» и «живой» из локального сервиса.
@@ -1150,6 +1153,66 @@ def fit_caption(head: str, description: str, desc_prefix: str) -> str:
 
 # ────────────────────── карусели ──────────────────────
 
+# ────────────────────── «Скинуть другу» и ссылка на карточку ──────────────────────
+#
+# Раньше кнопка вела на t.me/share/url и пересылала ГОЛЫЙ ТЕКСТ: фото терялось,
+# и получатель видел просто набор строк со ссылкой на карту. Теперь кнопка
+# пересылает само сообщение бота — с фото, кнопками и картой, как у тебя в чате.
+
+# Telegram пускает в start-параметр только латиницу, цифры, «_» и «-».
+# Поэтому названия переводим в транслит: «Кофе в Окнах» → kofe-v-oknah.
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def translit(text: str) -> str:
+    out = []
+    for ch in str(text).lower():
+        out.append(_TRANSLIT.get(ch, ch))
+    return "".join(out)
+
+
+def place_deeplink(kind: str, name: str) -> str:
+    """Ссылка, которая открывает бота и сразу нужную карточку.
+
+    kind: `f` — еда, `l` — локация, `r` — маршрут.
+    Код короткий: t.me/SevastopolAiBot?start=p_f_kofe-v-oknah
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")[:44]
+    slug = slug or "mesto"
+    return f"https://t.me/{BOT_USERNAME}?start=p_{kind}_{slug}"
+
+
+def _share_button(share_text: str, link: str | None = None) -> InlineKeyboardButton:
+    """Кнопка «скинуть другу»: открывает выбор чата с готовым текстом и ссылкой."""
+    url = link or f"https://t.me/{BOT_USERNAME}"
+    return InlineKeyboardButton(
+        text="📤 Скинуть другу",
+        url=f"https://t.me/share/url?url={urllib.parse.quote(url)}"
+            f"&text={urllib.parse.quote(share_text)}",
+    )
+
+
+def _share_keyboard(share_text: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[_share_button(share_text)]])
+
+
+def _copy_link_button(link: str | None = None) -> InlineKeyboardButton | None:
+    """«Скопировать ссылку» — прямая ссылка на конкретную карточку в боте.
+
+    У ботов в личке нет ссылок вида t.me/bot/12345, поэтому ссылка ведёт
+    через deep link: /start p_<код>. Открывает бота и сразу ту же карточку.
+    """
+    if not link:
+        return None
+    return InlineKeyboardButton(text="🔗 Скопировать ссылку", copy_text={"text": link})
+
+
 def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Заведение не найдено", None, None
@@ -1212,10 +1275,8 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
         share_text += f"\n🕒 Время работы: {work_time}"
     if phone:
         share_text += f"\n📞 Телефон: {phone}"
-    share_text += "\n\nСкинула Кира из Sevastopol AI: https://t.me/SevastopolAiBot"
-    share_link = yandex_maps_url(coords) if coords else "https://t.me"
-    share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
-    inline_keyboard.append([InlineKeyboardButton(text="⭐ Сохранить / Скинуть другу", url=share_url)])
+    share_text += BOT_SIGNATURE
+    _deep = place_deeplink("f", name)
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1232,6 +1293,10 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
         text="🚫 Этого больше нет",
         callback_data=check_callback_data(f"report_place|{_report_name}"),
     )])
+    inline_keyboard.append([_share_button(share_text, _deep)])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     if category_key == "nearfood":
         inline_keyboard.append([InlineKeyboardButton(text="🔙 Назад", callback_data="nearfood_back")])
     else:
@@ -1264,10 +1329,12 @@ def create_location_carousel(places, index: int, category_key: str):
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту", url=yandex_maps_url(coords))])
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_loc_{category_key}_{index}")])
 
-    share_text = f"📍 Крутая локация в Севастополе: {name}\n\n🗺 Ориентир: {orientir}\n\nСкинула Кира из Sevastopol AI: https://t.me/SevastopolAiBot"
-    share_link = yandex_maps_url(coords) if coords else "https://t.me"
-    share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
-    inline_keyboard.append([InlineKeyboardButton(text="⭐ Сохранить / Скинуть другу", url=share_url)])
+    share_text = f"📍 Крутая локация в Севастополе: «{name}»\n\n🗺 Ориентир: {orientir}"
+    if coords:
+        share_text += f"\n🔗 Карта: {yandex_maps_url(coords)}"
+    share_text += BOT_SIGNATURE
+    _deep = place_deeplink("l", name)
+    inline_keyboard.append([_share_button(share_text, _deep)])
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1279,6 +1346,9 @@ def create_location_carousel(places, index: int, category_key: str):
         ]
     )
     inline_keyboard.append([InlineKeyboardButton(text="🎲 Случайная локация", callback_data=f"rnd_loc_{category_key}")])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     inline_keyboard.append([InlineKeyboardButton(text="🔙 К категориям локаций", callback_data="loc_menu")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
@@ -1311,10 +1381,12 @@ def create_route_carousel(places, index: int, category_key: str):
     if coords:
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_rt_{category_key}_{index}")])
 
-    share_text = f"🗺 Интересный маршрут в Севастополе: {name}\n\n⏱ Длина/Время: {duration}\n📊 Сложность: {difficulty}\n\nСкинула Кира из Sevastopol AI: https://t.me/SevastopolAiBot"
-    share_link = map_url or "https://t.me"
-    share_url = f"https://t.me/share/url?url={urllib.parse.quote(share_link)}&text={urllib.parse.quote(share_text)}"
-    inline_keyboard.append([InlineKeyboardButton(text="⭐ Сохранить / Скинуть другу", url=share_url)])
+    share_text = f"🗺 Маршрут в Севастополе: «{name}»\n\n⏱ Длина/Время: {duration}\n📊 Сложность: {difficulty}"
+    if map_url:
+        share_text += f"\n🔗 Карта: {map_url}"
+    share_text += BOT_SIGNATURE
+    _deep = place_deeplink("r", name)
+    inline_keyboard.append([_share_button(share_text, _deep)])
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1326,6 +1398,9 @@ def create_route_carousel(places, index: int, category_key: str):
         ]
     )
     inline_keyboard.append([InlineKeyboardButton(text="🎲 Случайный маршрут", callback_data=f"rnd_rt_{category_key}")])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     inline_keyboard.append([InlineKeyboardButton(text="🔙 К категориям маршрутов", callback_data="routes_menu")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
@@ -1500,10 +1575,12 @@ def create_event_carousel(events: list[dict], index: int):
     head = "\n".join(head_lines) + "\n\n"
 
     desc_prefix = "📝 <b>О событии:</b>\n"
+    src_label = _event_source_label(ev)
+    src_block = f"\n\n<i>Источник: {esc(src_label)}</i>" if src_label else ""
     if photo:
-        text = fit_caption(head, desc, desc_prefix)
+        text = fit_caption(head, desc, desc_prefix) + src_block
     else:
-        text = head + (desc_prefix + esc(desc) if desc else "")
+        text = head + (desc_prefix + esc(desc) if desc else "") + src_block
 
     # Кнопки: только то, что реально нужно. Билеты — одна строка. Листание — одна строка.
     rows = []
@@ -1519,6 +1596,14 @@ def create_event_carousel(events: list[dict], index: int):
             InlineKeyboardButton(text=label, **({"url": cb[4:]} if cb.startswith("url:") else {"callback_data": cb}))
             for cb, label in nav
         ])
+
+    share_text = f"📅 {title}\n\n{meta}"
+    if price:
+        share_text += f"\n{price}"
+    if buy_url:
+        share_text += f"\n🎟 Билеты: {buy_url}"
+    share_text += BOT_SIGNATURE
+    rows.append([_share_button(share_text)])
 
     rows.append([
         InlineKeyboardButton(text="Списком", callback_data="ev_list_all"),
@@ -2138,18 +2223,20 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data.startswith("filter_near_"):
         category = data.split("_", 2)[2]
         await state.update_data(location_target_category=category)
+        # Гео можно отправить сколько угодно раз: клавиатура остаётся, а после
+        # каждого поиска бот возвращает обычное меню — новое нажатие снова
+        # уточняет координаты. Одноразовую клавиатуру убрали: она схлопывалась
+        # после первого раза, и человек оставался без кнопки.
         location_keyboard = ReplyKeyboardMarkup(
             keyboard=[[KeyboardButton(text="📍 Отправить геопозицию", request_location=True)]],
             resize_keyboard=True,
-            one_time_keyboard=True,
         )
         disclaimer_text = (
-            "Чтобы я нашёл заведения в шаговой доступности, нажми кнопку «📍 Отправить геопозицию» "
-            "в самом низу экрана 👇\n\n"
-            "⚠️ <b>Внимание:</b> если у тебя включен VPN или шалят глушилки, координаты могут знатно "
-            "заглючить, а расстояния — стать космическими. Если цифры покажутся странными, не паникуй "
-            "и просто используй кнопку «🗺 НА РАЙОНЕ»!"
+            "Нажми «📍 Отправить геопозицию» внизу 👇 — найду ближайшее.\n\n"
+            "<i>Гео можно отправлять сколько угодно раз: каждый раз считаю заново. "
+            "Если цифры странные — проверь VPN.</i>"
         )
+        await call.answer()
         await call.message.answer(text=disclaimer_text, reply_markup=location_keyboard, parse_mode="HTML")
 
     elif data.startswith("filter_all_"):
@@ -2207,6 +2294,28 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data == "evd_one_by_one":
         await _one_by_one_events(call)
+
+    elif data.startswith("src_tgl_"):
+        if not is_admin(call.from_user.id):
+            await call.answer("Только для владельца", show_alert=True)
+            return
+        try:
+            idx = int(data.split("_")[-1])
+            src = (EVENTS_HUB.get("sources") or [])[idx]
+        except (ValueError, IndexError):
+            await call.answer("Источник не найден", show_alert=True)
+            return
+        src["enabled"] = not src.get("enabled", True)
+        save_state()
+        await call.answer(f"{'Включён' if src['enabled'] else 'Выключен'}: {src.get('title', '')}")
+        await edit_or_reply_text(call, _sources_text(), _sources_kb())
+
+    elif data == "src_add_hint":
+        await call.answer(
+            "Добавить: /add_source https://t.me/s/канал\n"
+            "Через сайт: /add_source https://адрес.ру",
+            show_alert=True,
+        )
 
     elif data == "adm_root":
         if is_admin(call.from_user.id):
@@ -3082,13 +3191,54 @@ def admin_help() -> str:
 /guide · /check_base · /reports · /backup
 
 📅 События:
-/afisha · /scan_events · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
+/afisha · /scan_events · /sources · /add_source ССЫЛКА
+/mirror · /mirror_add ССЫЛКИ · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
 
 📊 Аналитика:
 /admin"""
 
 
 SOURCE_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
+# Ссылка на карточку: /start p_f_kofe-v-oknah (f — еда, l — локация, r — маршрут)
+PLACE_LINK_RE = re.compile(r"^p_([flr])_(.{1,60})$")
+PLACE_LINK_KINDS = {
+    "f": ("food", "🍽 Где поесть"),
+    "l": ("loc", "📍 Локации"),
+    "r": ("rt", "🗺 Маршруты"),
+}
+
+
+def _norm_name(value: str) -> str:
+    """Сравнение названий: без регистра, ё→е, без кавычек и лишних знаков."""
+    s = str(value or "").lower().replace("ё", "е")
+    s = re.sub(r"[«»\"'`]", "", s)
+    s = re.sub(r"[^a-zа-я0-9]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _slug_of(name: str) -> str:
+    return re.sub(r"[^a-zа-я0-9]+", "-", str(name).lower().replace("ё", "е")).strip("-")
+
+
+def _slug_of_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")
+
+
+def find_by_deeplink(slug: str, kind: str) -> dict | None:
+    """Ищет карточку по коду из ссылки: точное совпадение, потом по вхождению."""
+    sheet = {"f": None, "l": "Локации", "r": "Маршруты"}[kind]
+    rows = list(TABLE_CACHE.get("Где поесть", [])) if kind == "f" else list(TABLE_CACHE.get(sheet, []))
+    if not rows:
+        return None
+    key = slug.strip("-").lower()
+    exact = [r for r in rows if _slug_of_name(pick(r, "Название")) == key]
+    if exact:
+        return exact[0]
+    starts = [r for r in rows if _slug_of_name(pick(r, "Название")).startswith(key)]
+    if starts:
+        return starts[0]
+    partial = [r for r in rows if key and key in _slug_of_name(pick(r, "Название"))]
+    return partial[0] if partial else None
 PRIVACY_URL = env_str("PRIVACY_URL", "https://yurich-citycode.github.io/YuRichHUB/privacy.html")
 PD_NOTICE_TEXT = (
     "🔒 Бот хранит твой Telegram ID, имя и действия в боте — для паспорта, XP и City Code. "
@@ -3152,11 +3302,54 @@ async def _try_owner_invite(message: types.Message) -> bool:
     return True
 
 
+async def _open_place_from_link(message: types.Message, kind: str, slug: str) -> bool:
+    """Открывает карточку из ссылки /start p_f_<название>. True — если показал."""
+    entry = PLACE_LINK_KINDS.get(kind)
+    if not entry:
+        return False
+    card_kind, menu_label = entry
+    row = find_by_deeplink(slug, kind)
+    if not row:
+        await message.answer(
+            f"Не нашёл это место в базе 😔 Возможно, оно переименовано.\n\n"
+            f"Смотри {menu_label} — там всё актуальное."
+        )
+        return False
+    name = pick(row, "Название", default="Место")
+    if kind == "f":
+        category = str(row.get("Категория", "")).strip()
+        cat_key = next((k for k, v in CAT_MAP.items() if v == category), "coffee")
+        places = [r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_carousel_card(places, idx, cat_key, message.from_user.id)
+    elif kind == "l":
+        category = str(row.get("Категория", "")).strip()
+        places = [r for r in get_places_from_sheet("Локации") if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_location_carousel(places, idx, category)
+    else:
+        category = str(row.get("Категория", "")).strip()
+        places = [r for r in get_places_from_sheet("Маршруты") if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_route_carousel(places, idx, category)
+    await send_message_card(message, text, markup, photo, reply_keyboard=main_reply_keyboard)
+    return True
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     # Код приглашения владельца: /start CC-2AFH-PFBZ
     if await _try_owner_invite(message):
         return
+
+    # Ссылка на карточку: /start p_f_kofe-v-oknah
+    _args = _cmd_args(message)
+    if _args:
+        _m = PLACE_LINK_RE.match(_args[0])
+        if _m:
+            create_passport_if_not_exists(message.from_user)
+            if await _open_place_from_link(message, _m.group(1), _m.group(2)):
+                return
 
     referrer_id, source = parse_start_payload(message.text)
     is_new_user = message.from_user.id not in PASSPORTS
@@ -3223,10 +3416,12 @@ async def handle_user_location(message: types.Message, state: FSMContext):
 
     places_with_distance.sort(key=lambda x: x.get("distance", 999999))
     award_activity_xp(message.from_user, "GEO_FIND")
-    await message.answer("Секунду, ищу ближайшие...", reply_markup=ReplyKeyboardRemove())
+    nearest = places_with_distance[0]
     await state.update_data(filtered_places=places_with_distance, current_category=category)
     text, markup, photo_url = create_carousel_card(places_with_distance, 0, category, message.from_user.id)
-    await send_message_card(message, text, markup, photo_url, reply_keyboard=main_reply_keyboard)
+    # Возвращаем меню и мягко подсказываем, что гео можно прислать заново.
+    head = f"Ближайшее: {pick(nearest, 'Название', default='—')}\n\n"
+    await send_message_card(message, head + text, markup, photo_url, reply_keyboard=main_reply_keyboard)
 
 
 # ────────────────────── СОБЫТИЯ: ПАРСЕР, МОДЕРАЦИЯ, АВТОПОСТИНГ (@Sevastopol_AI) ──────────────────────
@@ -3267,6 +3462,40 @@ def _short_md(d) -> str:
     return d.strftime("%d.%m")
 
 
+def _event_source_label(ev: dict) -> str:
+    """Короткое имя источника, чтобы было видно, откуда пришло событие."""
+    src = str(ev.get("source") or "").strip()
+    if not src:
+        return ""
+    if src.startswith(("http://", "https://")):
+        m = re.search(r"t\.me/s?/([A-Za-z0-9_]+)", src)
+        if m:
+            return "@" + m.group(1)
+        host = urllib.parse.urlparse(src).netloc
+        return host[4:] if host.startswith("www.") else host
+    return src
+
+
+def _event_digest_line(ev: dict) -> str:
+    """Одна строка сводки: название · место · откуда."""
+    title = str(ev.get("title") or "Без названия").strip()
+    place = str(ev.get("place") or "").strip()
+    # Часто парсер пишет одно и то же в название и в место — не дублируем.
+    if place and _norm_name(place) and _norm_name(place) in _norm_name(title):
+        place = ""
+    if len(title) > 52:
+        title = title[:51].rstrip(" .,;:—-") + "…"
+    parts = [f"<b>{esc(title)}</b>"]
+    if place and place.lower() != "севастополь":
+        if len(place) > 20:
+            place = place[:19].rstrip(" .,;:—-") + "…"
+        parts.append(esc(place))
+    src = _event_source_label(ev)
+    if src:
+        parts.append(f"<i>{esc(src[:22])}</i>")
+    return " · ".join(parts)
+
+
 def build_events_digest_screen(events: list[dict], past: list[dict] = None) -> tuple[str, InlineKeyboardMarkup]:
     """Один экран вместо пачки карточек: список строк «дата · место · название» + кнопки."""
     past = past or []
@@ -3279,6 +3508,13 @@ def build_events_digest_screen(events: list[dict], past: list[dict] = None) -> t
     lines = [f"📡 <b>Новые события · {len(events)}</b>"]
     if past:
         lines.append(f"<i>Прошедших отброшено: {len(past)}</i>")
+    src_counts: dict[str, int] = {}
+    for ev in events:
+        label_src = _event_source_label(ev) or "без источника"
+        src_counts[label_src] = src_counts.get(label_src, 0) + 1
+    if src_counts:
+        shown = ", ".join(f"{esc(k)} ({v})" for k, v in sorted(src_counts.items(), key=lambda x: -x[1])[:6])
+        lines.append(f"<i>Источники: {shown}</i>")
     lines.append("")
 
     for d in sorted([x for x in by_day if x is not None]) + ([None] if None in by_day else []):
@@ -3293,14 +3529,7 @@ def build_events_digest_screen(events: list[dict], past: list[dict] = None) -> t
             label = "Без даты"
         lines.append(f"<b>{label}</b>")
         for ev in by_day[d][:6]:
-            title = str(ev.get("title") or "Без названия")
-            if len(title) > 46:
-                title = title[:45].rstrip() + "…"
-            place = str(ev.get("place") or "").strip()
-            if place.lower() in ("севастополь", ""):
-                place = ""
-            tail = f" · {esc(place[:24])}" if place else ""
-            lines.append(f"  · {esc(title)}{tail}")
+            lines.append("  · " + _event_digest_line(ev))
         if len(by_day[d]) > 6:
             lines.append(f"  <i>…и ещё {len(by_day[d]) - 6}</i>")
         lines.append("")
@@ -3594,6 +3823,195 @@ async def handle_afisha_callback(call: types.CallbackQuery, action: str):
     await call.answer()
 
 
+def _sources_kb() -> InlineKeyboardMarkup:
+    """Список источников с переключателями. Зелёный — включён."""
+    sources = EVENTS_HUB.get("sources") or []
+    rows = []
+    for i, src in enumerate(sources):
+        on = src.get("enabled", True)
+        title = str(src.get("title") or src.get("url") or "—")[:38]
+        rows.append([InlineKeyboardButton(
+            text=f"{'🟢' if on else '⚪️'} {title}",
+            callback_data=f"src_tgl_{i}",
+        )])
+    rows.append([InlineKeyboardButton(text="➕ Добавить канал или сайт", callback_data="src_add_hint")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _sources_text() -> str:
+    sources = EVENTS_HUB.get("sources") or []
+    on = sum(1 for s in sources if s.get("enabled", True))
+    lines = [
+        "<b>Источники событий</b>",
+        f"<i>Включено {on} из {len(sources)}. Нажми на строку, чтобы включить/выключить.</i>",
+        "",
+        "Парсер берёт анонсы с этих площадок и присылает тебе сводкой. "
+        "Источник виден в каждой карточке.",
+    ]
+    return "\n".join(lines)
+
+
+@dp.message(Command("sources"))
+async def cmd_sources(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    await message.answer(_sources_text(), reply_markup=_sources_kb(), parse_mode="HTML",
+                         disable_web_page_preview=True)
+
+
+@dp.message(Command("mirror"))
+async def cmd_mirror(message: types.Message):
+    """Автопересылка постов из каналов в свой канал: /mirror вкл | выкл | статус"""
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    action = (args[0].lower() if args else "статус")
+    cfg = _mirror_cfg()
+    if action in ("вкл", "on", "start"):
+        cfg["enabled"] = True
+        save_state()
+        await message.answer(
+            "✅ Автопересылка включена.\n"
+            f"<i>Проверяю каждые {cfg['interval_min']} мин, отправляю в {esc(cfg.get('target') or CHANNEL_ID)}</i>",
+            parse_mode="HTML",
+        )
+        return
+    if action in ("выкл", "off", "stop"):
+        cfg["enabled"] = False
+        save_state()
+        await message.answer("⏸ Автопересылка выключена.")
+        return
+    if action in ("проверить", "сейчас", "now"):
+        status = await message.answer("Проверяю каналы и отправляю...")
+        sent, info = await mirror_posts_once(force=True)
+        await status.delete()
+        await message.answer(f"📤 {info}")
+        return
+    if action == "канал" and len(args) > 1:
+        cfg["target"] = args[1]
+        save_state()
+        await message.answer(f"Куда пересылаю: <code>{esc(args[1])}</code>", parse_mode="HTML")
+        return
+    if action == "интервал" and len(args) > 1 and args[1].isdigit():
+        cfg["interval_min"] = max(5, int(args[1]))
+        save_state()
+        await message.answer(f"⏱ Интервал: {cfg['interval_min']} мин")
+        return
+
+    sources = cfg.get("sources") or []
+    on = sum(1 for s_ in sources if s_.get("enabled", True))
+    lines = [
+        "<b>Автопересылка постов</b>",
+        f"Статус: {'🟢 включена' if cfg.get('enabled') else '⚪️ выключена'}",
+        f"Куда: <code>{esc(cfg.get('target') or CHANNEL_ID)}</code>",
+        f"Интервал: {cfg.get('interval_min', 15)} мин",
+        f"Каналов: {on} из {len(sources)}",
+        "",
+        "Команды:",
+        "<code>/mirror вкл</code> · <code>/mirror выкл</code> · <code>/mirror сейчас</code>",
+        "<code>/mirror_add https://t.me/s/канал</code>",
+        "<code>/mirror канал @name</code> · <code>/mirror интервал 30</code>",
+    ]
+    for i, s_ in enumerate(sources[:20], 1):
+        mark = "🟢" if s_.get("enabled", True) else "⚪️"
+        lines.append(f"{mark} {i}. {esc(str(s_.get('title') or s_.get('url')))}")
+    await message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
+
+
+@dp.message(Command("mirror_add"))
+async def cmd_mirror_add(message: types.Message):
+    """Добавить канал в автопересылку: /mirror_add https://t.me/s/канал [Название]"""
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if not args:
+        await message.answer(
+            "Формат: <code>/mirror_add https://t.me/s/канал</code>\n"
+            "Можно пачкой: <code>/mirror_add t.me/s/a t.me/s/b t.me/s/c</code>",
+            parse_mode="HTML",
+        )
+        return
+    cfg = _mirror_cfg()
+    added = []
+    for raw in args:
+        url = raw.strip()
+        if "t.me/" not in url and not url.startswith("http"):
+            continue
+        if "t.me/" in url and "/s/" not in url:
+            url = url.replace("https://", "").replace("http://", "")
+            url = "https://" + url.replace("t.me/", "t.me/s/")
+        if not url.startswith("http"):
+            url = "https://" + url
+        if any(str(x.get("url", "")).rstrip("/") == url.rstrip("/") for x in cfg["sources"]):
+            continue
+        title = url.rstrip("/").split("/s/")[-1]
+        cfg["sources"].append({"url": url, "title": title, "enabled": True})
+        added.append(title)
+    save_state()
+    if added:
+        await message.answer(
+            f"✅ Добавил {len(added)}: {esc(', '.join(added))}\n"
+            f"<i>Всего каналов: {len(cfg['sources'])}. Проверить — /mirror сейчас</i>",
+            parse_mode="HTML",
+        )
+    else:
+        await message.answer("Ничего нового не добавил — проверь ссылки (нужны публичные каналы).")
+
+
+@dp.message(Command("add_source"))
+async def cmd_add_source(message: types.Message):
+    """Добавить источник: /add_source https://t.me/s/канал  или  /add_source https://сайт.ру"""
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if not args:
+        await message.answer(
+            "Формат:\n"
+            "<code>/add_source https://t.me/s/название_канала</code>\n"
+            "<code>/add_source https://сайт-с-афишей.ру</code>\n\n"
+            "Для Telegram бери ссылку вида <code>t.me/s/…</code> — канал должен быть публичным.",
+            parse_mode="HTML",
+        )
+        return
+    url = args[0].strip()
+    if not url.startswith(("http://", "https://")):
+        await message.answer("Ссылка должна начинаться с https://")
+        return
+    sources = EVENTS_HUB.setdefault("sources", [])
+    if any(str(s.get("url", "")).rstrip("/") == url.rstrip("/") for s in sources):
+        await message.answer("Такой источник уже есть в списке.")
+        return
+    if "t.me/" in url:
+        kind = "tg_channel"
+        if "/s/" not in url:
+            url = url.replace("t.me/", "t.me/s/").replace("//s/s/", "/s/")
+    else:
+        kind = "web_generic"
+    title = args[1] if len(args) > 1 else (url.split("/s/")[-1] if "t.me/s/" in url else url.split("//")[-1].split("/")[0])
+    sources.append({"url": url, "kind": kind, "title": title, "enabled": True})
+    save_state()
+    await message.answer(
+        f"✅ Добавил: <b>{esc(title)}</b>\n<i>{esc(url)}</i>\n\nПроверить — /scan_events",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("del_source"))
+async def cmd_del_source(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    sources = EVENTS_HUB.get("sources") or []
+    if not sources:
+        await message.answer("Список пуст.")
+        return
+    await message.answer(
+        "Нажми на источник в /sources, чтобы выключить.\n"
+        "Удалить совсем — напиши номер: <code>/del_source 3</code>\n"
+        f"<i>Всего {len(sources)}.</i>",
+        parse_mode="HTML",
+    )
+
+
 @dp.message(Command("scan_events"))
 async def cmd_scan_events(message: types.Message):
     if not is_admin(message.from_user.id):
@@ -3651,6 +4069,72 @@ async def cmd_set_pub_time(message: types.Message):
     ev["status"] = "scheduled"
     save_state()
     await message.answer(f"✅ Время выхода для «{esc(ev.get('title', ''))}» установлено на <b>{ev['publish_at']} МСК</b>.", parse_mode="HTML")
+
+
+def _mirror_cfg() -> dict:
+    """Настройки автопересылки. По умолчанию выключено — ничего не ломаем."""
+    cfg = EVENTS_HUB.setdefault("mirror", {})
+    cfg.setdefault("enabled", False)
+    cfg.setdefault("sources", [])
+    cfg.setdefault("seen", [])
+    cfg.setdefault("interval_min", 15)
+    return cfg
+
+
+async def mirror_posts_once(force: bool = False) -> tuple[int, str]:
+    """Забирает свежие посты из каналов и пересылает их в твой канал.
+
+    Возвращает (сколько ушло, пояснение). Копия поста отправляется ботом
+    с фото и ссылкой на оригинал — то, чего не может обычная кнопка «поделиться».
+    """
+    cfg = _mirror_cfg()
+    if not cfg.get("enabled") and not force:
+        return 0, "Автопересылка выключена"
+    if bot is None:
+        return 0, "Бот не запущен"
+    loop = asyncio.get_running_loop()
+    try:
+        posts = await loop.run_in_executor(None, events_hub.collect_new_posts, EVENTS_HUB, 3, 20)
+    except Exception as e:
+        return 0, f"Ошибка сбора: {e}"
+    if not posts:
+        return 0, "Новых постов нет"
+
+    target = cfg.get("target") or CHANNEL_ID
+    sent = 0
+    for p in posts:
+        text = p["text"]
+        if len(text) > 900:
+            text = text[:900].rsplit(" ", 1)[0] + "…"
+        caption = f"{text}\n\n<a href=\"{p['url']}\">Источник: {esc(p['channel'])}</a>"
+        try:
+            if p.get("photo"):
+                await bot.send_photo(target, p["photo"], caption=caption, parse_mode="HTML")
+            else:
+                await bot.send_message(target, caption, parse_mode="HTML", disable_web_page_preview=False)
+            sent += 1
+            events_hub.mark_posts_seen(EVENTS_HUB, [p])
+        except Exception as e:
+            logger.warning("Не удалось переслать пост %s: %s", p.get("url"), e)
+    if sent:
+        save_state()
+    return sent, f"Отправлено {sent} из {len(posts)}"
+
+
+async def mirror_loop():
+    """Раз в interval_min минут проверяет каналы. Тихо, с логом."""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            cfg = _mirror_cfg()
+            if cfg.get("enabled") and cfg.get("sources"):
+                sent, info = await mirror_posts_once()
+                if sent:
+                    logger.info("Автопересылка: %s", info)
+        except Exception as e:
+            logger.error("Ошибка в mirror_loop: %s", e)
+        interval = max(5, int(_mirror_cfg().get("interval_min") or 15))
+        await asyncio.sleep(interval * 60)
 
 
 async def events_autopilot_loop():
@@ -3766,10 +4250,21 @@ async def main():
         logger.warning("Не удалось загрузить таблицу при старте: %s", e)
         logger.info("Бот стартует, кэш обновится в фоне")
 
-    global cache_task, maintenance_task, autopilot_task
+    global cache_task, maintenance_task, autopilot_task, mirror_task, BOT_USERNAME, BOT_SIGNATURE
     cache_task = asyncio.create_task(update_sheets_cache())
     maintenance_task = asyncio.create_task(daily_maintenance())
     autopilot_task = asyncio.create_task(events_autopilot_loop())
+    mirror_task = asyncio.create_task(mirror_loop())
+    # Своё имя (@username) берём у Telegram, а не из константы: тогда подпись
+    # и ссылки на карточки не разъедутся, если бота переименуют.
+    try:
+        me = await bot.get_me()
+        if me.username:
+            BOT_USERNAME = me.username
+            BOT_SIGNATURE = f"\n\n—— @{BOT_USERNAME}"
+            logger.info("Бот: @%s", BOT_USERNAME)
+    except Exception as e:
+        logger.warning("Не получил username бота (%s) — остаётся %s", e, BOT_USERNAME)
     # Чистое меню команд: юзер видит 5 пунктов, а не простыню из 40
     try:
         await bot.set_my_commands([
