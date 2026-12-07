@@ -2516,28 +2516,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data == "evd_one_by_one":
         await _one_by_one_events(call)
 
-    elif data.startswith("src_tgl_"):
-        if not is_admin(call.from_user.id):
-            await call.answer("Только для владельца", show_alert=True)
-            return
-        try:
-            idx = int(data.split("_")[-1])
-            src = (EVENTS_HUB.get("sources") or [])[idx]
-        except (ValueError, IndexError):
-            await call.answer("Источник не найден", show_alert=True)
-            return
-        src["enabled"] = not src.get("enabled", True)
-        save_state()
-        await call.answer(f"{'Включён' if src['enabled'] else 'Выключен'}: {src.get('title', '')}")
-        await edit_or_reply_text(call, _sources_text(), _sources_kb())
-
-    elif data == "src_add_hint":
-        await call.answer(
-            "Добавить: /add_source https://t.me/s/канал\n"
-            "Через сайт: /add_source https://адрес.ру",
-            show_alert=True,
-        )
-
     elif data == "adm_root":
         if is_admin(call.from_user.id):
             await edit_or_reply_text(call, ADMIN_MENU_TEXT, admin_menu_kb())
@@ -3377,6 +3355,19 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
+async def show_admin_section(call: types.CallbackQuery, section: str):
+    """Показывает раздел админ-панели: текст + кнопки."""
+    if not is_admin(call.from_user.id):
+        await call.answer("Только для администратора", show_alert=True)
+        return
+    text = admin_section_text(section)
+    back = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔙 Назад", callback_data="adm_root")],
+    ])
+    await edit_or_reply_text(call, text, back)
+    await call.answer()
+
+
 def admin_section_text(section: str) -> str:
     if section == "events":
         return (
@@ -3421,7 +3412,7 @@ def admin_help() -> str:
 /guide · /check_base · /reports · /backup
 
 📅 События:
-/afisha · /scan_events · /sources · /add_source ССЫЛКА · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
+/afisha · /scan_events · /set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ
 
 📊 Аналитика:
 /admin"""
@@ -3976,19 +3967,14 @@ async def cmd_events_panel(message: types.Message):
         f"В афише бота · <b>{active_bot}</b>",
         f"Ждут решения · <b>{pending}</b>",
         f"В очереди на пост · <b>{len(sched)}</b>",
-        f"Источники · <b>{en_srcs}/{len(srcs)}</b>",
         "",
-        f"<i>Обход: {esc(EVENTS_HUB.get('last_scan_at') or 'ещё не запускался')}</i>",
+        "<i>Автосбор выключен. Перешли пост с афишей — сделаю карточку.</i>",
     ]
     rows = [
-        [InlineKeyboardButton(text="🔎 Собрать свежие", callback_data="afish_scan")],
+        [InlineKeyboardButton(text="⏳ Ждут решения", callback_data="afish_pending")],
         [
-            InlineKeyboardButton(text="⏳ Ждут решения", callback_data="afish_pending"),
             InlineKeyboardButton(text="⏰ В канале", callback_data="afish_queue"),
-        ],
-        [
             InlineKeyboardButton(text="📰 Дайджест выходных", callback_data="afish_digest"),
-            InlineKeyboardButton(text="📡 Источники", callback_data="afish_sources"),
         ],
     ]
     await message.answer(
@@ -4005,18 +3991,10 @@ async def handle_afisha_callback(call: types.CallbackQuery, action: str):
         return
 
     if action == "scan":
-        await call.answer("Обхожу источники…")
-        loop = asyncio.get_running_loop()
-        added, errors = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 10)
-        save_state()
-        fresh, past = events_hub.split_fresh_and_past(added)
-        for ev in past:
-            if ev.get("status") == "pending":
-                ev["status"] = "expired"
-        if past:
-            save_state()
-        note = f"\n<i>Недоступны: {', '.join(errors[:3])}</i>" if errors else ""
-        await send_events_digest(call.message.chat.id, fresh, past, note=note)
+        await call.answer(
+            "Автосбор выключен — перешли пост с афишей, сделаю карточку",
+            show_alert=True,
+        )
         return
 
     if action == "pending":
@@ -4057,142 +4035,27 @@ async def handle_afisha_callback(call: types.CallbackQuery, action: str):
         return
 
     if action == "sources":
-        srcs = EVENTS_HUB.setdefault("sources", [dict(x) for x in events_hub.DEFAULT_EVENT_SOURCES])
-        lines = ["📡 <b>Источники</b>", ""]
-        for idx, s in enumerate(srcs, 1):
-            flag = "✅" if s.get("enabled", True) else "⏸"
-            lines.append(f"{idx}. {flag} {esc(s.get('title', ''))}")
-        lines += ["", "<i>Источники уже подключены. Изменить — вручную в bot_state.json.</i>"]
-        await call.message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
-        await call.answer()
+        await call.answer("Источники отключены", show_alert=True)
         return
 
     await call.answer()
 
 
-def _sources_kb() -> InlineKeyboardMarkup:
-    """Список источников с переключателями. Зелёный — включён."""
-    sources = EVENTS_HUB.get("sources") or []
-    rows = []
-    for i, src in enumerate(sources):
-        on = src.get("enabled", True)
-        title = str(src.get("title") or src.get("url") or "—")[:38]
-        rows.append([InlineKeyboardButton(
-            text=f"{'🟢' if on else '⚪️'} {title}",
-            callback_data=f"src_tgl_{i}",
-        )])
-    rows.append([InlineKeyboardButton(text="➕ Добавить канал или сайт", callback_data="src_add_hint")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _sources_text() -> str:
-    sources = EVENTS_HUB.get("sources") or []
-    on = sum(1 for s in sources if s.get("enabled", True))
-    lines = [
-        "<b>Источники событий</b>",
-        f"<i>Включено {on} из {len(sources)}. Нажми на строку, чтобы включить/выключить.</i>",
-        "",
-        "Парсер берёт анонсы с этих площадок и присылает тебе сводкой. "
-        "Источник виден в каждой карточке.",
-    ]
-    return "\n".join(lines)
-
-
-@dp.message(Command("sources"))
-async def cmd_sources(message: types.Message):
+@dp.message(Command("scan_events"))
+async def cmd_scan_events(message: types.Message):
+    """Показывает, что ждёт решения. Обход сайтов убран — события добавляются вручную."""
     if not is_admin(message.from_user.id):
         return
-    await message.answer(_sources_text(), reply_markup=_sources_kb(), parse_mode="HTML",
-                         disable_web_page_preview=True)
-
-
-@dp.message(Command("add_source"))
-async def cmd_add_source(message: types.Message):
-    """Добавить источник: /add_source https://t.me/s/канал  или  /add_source https://сайт.ру"""
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    if not args:
+    pending_list = _pending_events(limit=10)
+    if not pending_list:
         await message.answer(
-            "Формат:\n"
-            "<code>/add_source https://t.me/s/название_канала</code>\n"
-            "<code>/add_source https://сайт-с-афишей.ру</code>\n\n"
-            "Для Telegram бери ссылку вида <code>t.me/s/…</code> — канал должен быть публичным.",
+            "Новых анонсов нет.\n\n"
+            "<i>Автосбор из источников выключен. Перешли боту пост с афишей — "
+            "сделаю карточку.</i>",
             parse_mode="HTML",
         )
         return
-    url = args[0].strip()
-    if not url.startswith(("http://", "https://")):
-        await message.answer("Ссылка должна начинаться с https://")
-        return
-    sources = EVENTS_HUB.setdefault("sources", [])
-    if any(str(s.get("url", "")).rstrip("/") == url.rstrip("/") for s in sources):
-        await message.answer("Такой источник уже есть в списке.")
-        return
-    if "t.me/" in url:
-        kind = "tg_channel"
-        if "/s/" not in url:
-            url = url.replace("t.me/", "t.me/s/").replace("//s/s/", "/s/")
-    else:
-        kind = "web_generic"
-    title = args[1] if len(args) > 1 else (url.split("/s/")[-1] if "t.me/s/" in url else url.split("//")[-1].split("/")[0])
-    sources.append({"url": url, "kind": kind, "title": title, "enabled": True})
-    save_state()
-    await message.answer(
-        f"✅ Добавил: <b>{esc(title)}</b>\n<i>{esc(url)}</i>\n\nПроверить — /scan_events",
-        parse_mode="HTML",
-    )
-
-
-@dp.message(Command("del_source"))
-async def cmd_del_source(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    sources = EVENTS_HUB.get("sources") or []
-    if not sources:
-        await message.answer("Список пуст.")
-        return
-    await message.answer(
-        "Нажми на источник в /sources, чтобы выключить.\n"
-        "Удалить совсем — напиши номер: <code>/del_source 3</code>\n"
-        f"<i>Всего {len(sources)}.</i>",
-        parse_mode="HTML",
-    )
-
-
-@dp.message(Command("scan_events"))
-async def cmd_scan_events(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    status_msg = await message.answer("🔎 Обхожу площадки и ТГ-каналы Севастополя...")
-    loop = asyncio.get_running_loop()
-    added, errors = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 10)
-    save_state()
-    err_note = f"\n<i>Пропущены (недоступны): {', '.join(errors[:3])}</i>" if errors else ""
-    fresh, past = events_hub.split_fresh_and_past(added)
-    for ev in past:
-        if ev.get("status") == "pending":
-            ev["status"] = "expired"
-    if past:
-        save_state()
-
-    if not fresh:
-        pending_list = _pending_events(limit=5)
-        if pending_list:
-            await status_msg.delete()
-            await send_events_digest(
-                message.chat.id,
-                pending_list,
-                past,
-                note=f"\n\n<i>Новых сверх собранных нет — показываю, что ждёт решения.</i>{err_note}",
-            )
-        else:
-            tail = f"\n<i>Прошедших отброшено: {len(past)}</i>" if past else ""
-            await status_msg.edit_text(f"✅ Все свежие анонсы уже обработаны!{tail}{err_note}", parse_mode="HTML")
-        return
-
-    await status_msg.delete()
-    await send_events_digest(message.chat.id, fresh, past, note=err_note)
+    await send_events_digest(message.chat.id, pending_list)
 
 
 @dp.message(Command("set_pub"))
@@ -4220,9 +4083,12 @@ async def cmd_set_pub_time(message: types.Message):
 
 
 async def events_autopilot_loop():
-    """Фоновый пилот: раз в минуту проверяет расписание постов в @Sevastopol_AI и раз в 4 часа тихо собирает новые афиши."""
+    """Фоновый пилот: раз в минуту проверяет расписание постов в @Sevastopol_AI.
+
+    Автосбор афиш из источников выключен — бот не обходит сайты и каналы
+    и не присылает сводки. Новые события добавляются вручную.
+    """
     await asyncio.sleep(25)
-    last_auto_scan = 0.0
     while True:
         try:
             # 1) Выпускаем запланированные анонсы по дате и времени МСК
@@ -4238,20 +4104,6 @@ async def events_autopilot_loop():
                     ev["publish_at"] = (events_hub.now_msk() + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M")
                     save_state()
 
-            # 2) Раз в 4 часа собираем свежие события и шлём новые карточки админу в личку
-            now_ts = asyncio.get_running_loop().time()
-            if now_ts - last_auto_scan >= 4 * 3600:
-                last_auto_scan = now_ts
-                loop = asyncio.get_running_loop()
-                added, _ = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 6)
-                if added:
-                    save_state()
-                    fresh, past = events_hub.split_fresh_and_past(added)
-                    for _uid in all_admin_ids():
-                        try:
-                            await send_events_digest(_uid, fresh, past)
-                        except Exception as e:
-                            logger.warning("Не удалось отправить сводку событий админу %s: %s", _uid, e)
         except Exception as e:
             logger.error("Ошибка в events_autopilot_loop: %s", e)
         await asyncio.sleep(60)
