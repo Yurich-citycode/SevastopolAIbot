@@ -2461,9 +2461,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data.startswith("evadm_"):
         await handle_event_admin_callback(call)
 
-    elif data == "evd_one_by_one":
-        await _one_by_one_events(call)
-
     elif data == "adm_root":
         if is_admin(call.from_user.id):
             await edit_or_reply_text(call, ADMIN_MENU_TEXT, admin_menu_kb())
@@ -2479,9 +2476,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data.startswith("afish_"):
         await handle_afisha_callback(call, data.split("afish_", 1)[1])
-
-    elif data in ("evd_go_all", "evd_bot_all", "evd_del_all"):
-        await _bulk_events_action(call, {"evd_go_all": "go", "evd_bot_all": "bot", "evd_del_all": "del"}[data])
 
 
 # ────────────────────── сообщения ──────────────────────
@@ -3300,6 +3294,20 @@ def admin_section_text(section: str) -> str:
     return ADMIN_MENU_TEXT
 
 
+async def show_admin_section(call: types.CallbackQuery, section: str):
+    """Раздел панели владельца: текст + кнопки нужных команд, чтобы не набирать руками."""
+    if not is_admin(call.from_user.id):
+        await call.answer("Только для администратора", show_alert=True)
+        return
+    if section not in ADMIN_SECTIONS:
+        await call.answer()
+        return
+    rows = [[InlineKeyboardButton(text="◀️ Назад", callback_data="adm_root")]]
+    await edit_or_reply_text(call, admin_section_text(section),
+                             InlineKeyboardMarkup(inline_keyboard=rows))
+    await call.answer()
+
+
 # Короткий справочник — все живые команды в одном месте
 def admin_help() -> str:
     return """🛠 <b>Команды владельца</b>
@@ -3499,133 +3507,12 @@ def _short_md(d) -> str:
     return d.strftime("%d.%m")
 
 
-def build_events_digest_screen(events: list[dict], past: list[dict] = None) -> tuple[str, InlineKeyboardMarkup]:
-    """Один экран вместо пачки карточек: список строк «дата · место · название» + кнопки."""
-    past = past or []
-    today = events_hub.now_msk().date()
-    by_day: dict = {}
-    for ev in events:
-        d = events_hub._ev_date_obj(ev.get("date"))
-        by_day.setdefault(d, []).append(ev)
-
-    lines = [f"📡 <b>Новые события · {len(events)}</b>"]
-    if past:
-        lines.append(f"<i>Прошедших отброшено: {len(past)}</i>")
-    lines.append("")
-
-    for d in sorted([x for x in by_day if x is not None]) + ([None] if None in by_day else []):
-        if d is not None:
-            if d == today:
-                label = "Сегодня"
-            elif d == today + timedelta(days=1):
-                label = "Завтра"
-            else:
-                label = _short_md(d)
-        else:
-            label = "Без даты"
-        lines.append(f"<b>{label}</b>")
-        for ev in by_day[d][:6]:
-            title = str(ev.get("title") or "Без названия")
-            if len(title) > 46:
-                title = title[:45].rstrip() + "…"
-            place = str(ev.get("place") or "").strip()
-            if place.lower() in ("севастополь", ""):
-                place = ""
-            tail = f" · {esc(place[:24])}" if place else ""
-            lines.append(f"  · {esc(title)}{tail}")
-        if len(by_day[d]) > 6:
-            lines.append(f"  <i>…и ещё {len(by_day[d]) - 6}</i>")
-        lines.append("")
-
-    rows = [
-        [InlineKeyboardButton(text=f"🚀 Всё в канал ({len(events)})", callback_data="evd_go_all")],
-        [
-            InlineKeyboardButton(text=f"🤖 Всё в бота ({len(events)})", callback_data="evd_bot_all"),
-            InlineKeyboardButton(text="🗑 Скрыть всё", callback_data="evd_del_all"),
-        ],
-        [InlineKeyboardButton(text="🔍 Разобрать по одному", callback_data="evd_one_by_one")],
-    ]
-    return "\n".join(lines).strip(), InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-async def send_events_digest(chat_id: int, added: list[dict], past: list[dict] = None, note: str = ""):
-    """Шлёт ОДИН экран со свежими событиями. Прошедшие — сразу в expired, не показываем."""
-    past = past or []
-    for ev in past:
-        if ev.get("status") == "pending":
-            ev["status"] = "expired"
-    if past:
-        save_state()
-    if not added:
-        text = "✅ Новых актуальных анонсов нет."
-        if past:
-            text += f"\n<i>Отброшено прошедших: {len(past)}</i>"
-        await bot.send_message(chat_id, text + note, parse_mode="HTML")
-        return
-    text, kb = build_events_digest_screen(added, past)
-    await bot.send_message(chat_id, text + note, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
-
-
 def _pending_events(limit: int = 40) -> list[dict]:
     """Ожидающие решения, только актуальные, по дате."""
     items = [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "pending"]
     fresh, _ = events_hub.split_fresh_and_past(items)
     fresh.sort(key=lambda x: (str(x.get("date") or "9999"), str(x.get("time") or "99:99")))
     return fresh[:limit]
-
-
-async def _bulk_events_action(call: types.CallbackQuery, action: str):
-    """Массовое действие над всеми ожидающими событиями."""
-    if not is_admin(call.from_user.id):
-        await call.answer("Только для администратора", show_alert=True)
-        return
-    pending = _pending_events(limit=200)
-    if not pending:
-        await call.answer("Очередь пуста", show_alert=True)
-        return
-    done = 0
-    for ev in pending:
-        try:
-            if action == "del":
-                ev["status"] = "rejected"
-            elif action == "bot":
-                ev["status"] = "bot_only"
-            elif action == "go":
-                ok, _ = await publish_event_to_channel(ev)
-                if ok:
-                    done += 1
-                continue
-            done += 1
-        except Exception as e:
-            logger.warning("Массовое действие %s для %s: %s", action, ev.get("id"), e)
-    save_state()
-    label = {"del": "скрыто", "bot": "добавлено в афишу бота", "go": "опубликовано в канале"}.get(action, "обработано")
-    try:
-        await call.message.edit_text(
-            f"✅ {done} из {len(pending)} — {label}.",
-            parse_mode="HTML",
-        )
-    except Exception:
-        await call.answer(f"{done} — {label}")
-    await call.answer(f"{done} {label}")
-
-
-async def _one_by_one_events(call: types.CallbackQuery):
-    """Разбор по одному: очередь по одному событию, с прогрессом."""
-    if not is_admin(call.from_user.id):
-        await call.answer("Только для администратора", show_alert=True)
-        return
-    pending = _pending_events(limit=200)
-    if not pending:
-        await call.answer("Очередь пуста", show_alert=True)
-        return
-    await call.message.edit_text(
-        f"🔍 Разбор по одному · осталось <b>{len(pending)}</b>\n<i>Жми кнопки под карточкой.</i>",
-        parse_mode="HTML",
-    )
-    await _send_moderation_card(call.message.chat.id, pending[0])
-    await call.answer()
-
 
 
 async def publish_event_to_channel(ev: dict) -> tuple[bool, str]:
@@ -3771,16 +3658,24 @@ async def handle_afisha_callback(call: types.CallbackQuery, action: str):
                 ev["status"] = "expired"
         if past:
             save_state()
-        note = f"\n<i>Недоступны: {', '.join(errors[:3])}</i>" if errors else ""
-        await send_events_digest(call.message.chat.id, fresh, past, note=note)
+        if not fresh:
+            tail = f"\n<i>Прошедших отброшено: {len(past)}</i>" if past else ""
+            note = f"\n<i>Недоступны: {', '.join(errors[:3])}</i>" if errors else ""
+            await call.message.answer(f"✅ Новых актуальных анонсов нет.{tail}{note}", parse_mode="HTML")
+            return
+        await call.message.answer(f"📬 Новых событий: <b>{len(fresh)}</b>. Показываю по одному.")
+        for ev in fresh[:10]:
+            await _send_moderation_card(call.message.chat.id, ev)
         return
 
     if action == "pending":
-        pending = _pending_events(limit=40)
+        pending = _pending_events(limit=10)
         if not pending:
             await call.answer("Очередь пуста — всё разобрано ✨", show_alert=True)
             return
-        await send_events_digest(call.message.chat.id, pending)
+        await call.message.answer(f"📬 Ждут решения: <b>{len(pending)}</b>. Показываю по одному.")
+        for ev in pending:
+            await _send_moderation_card(call.message.chat.id, ev)
         await call.answer()
         return
 
@@ -3845,20 +3740,19 @@ async def cmd_scan_events(message: types.Message):
     if not fresh:
         pending_list = _pending_events(limit=5)
         if pending_list:
-            await status_msg.delete()
-            await send_events_digest(
-                message.chat.id,
-                pending_list,
-                past,
-                note=f"\n\n<i>Новых сверх собранных нет — показываю, что ждёт решения.</i>{err_note}",
-            )
+            await status_msg.edit_text(
+                f"📬 Новых сверх собранных нет — показываю, что ждёт решения ({len(pending_list)}).",
+                parse_mode="HTML")
+            for ev in pending_list:
+                await _send_moderation_card(message.chat.id, ev)
         else:
             tail = f"\n<i>Прошедших отброшено: {len(past)}</i>" if past else ""
             await status_msg.edit_text(f"✅ Все свежие анонсы уже обработаны!{tail}{err_note}", parse_mode="HTML")
         return
 
-    await status_msg.delete()
-    await send_events_digest(message.chat.id, fresh, past, note=err_note)
+    await status_msg.edit_text(f"📬 Свежих анонсов: <b>{len(fresh)}</b>. Показываю по одному.{err_note}", parse_mode="HTML")
+    for ev in fresh[:10]:
+        await _send_moderation_card(message.chat.id, ev)
 
 
 @dp.message(Command("set_pub"))
