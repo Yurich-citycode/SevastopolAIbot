@@ -9,74 +9,10 @@ import re
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-import requests
-from bs4 import BeautifulSoup
 
 MSK_OFFSET = timedelta(hours=3)
 MSK_TZ = timezone(MSK_OFFSET)
 
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-)
-
-# Предустановленные источники Севастополя (сайты с билетами + публичные ТГ-каналы через t.me/s/...)
-DEFAULT_EVENT_SOURCES: list[dict] = [
-    {
-        "url": "https://sev.afishagoroda.ru/events",
-        "kind": "afishagoroda",
-        "title": "Афиша Города · Севастополь",
-        "enabled": True,
-    },
-    {
-        "url": "https://quicktickets.ru/sevastopol-teatr-lunacharskogo",
-        "kind": "quicktickets",
-        "title": "Театр им. Луначарского (QuickTickets)",
-        "enabled": True,
-    },
-    {
-        "url": "https://quicktickets.ru/sevastopol-cki",
-        "kind": "quicktickets",
-        "title": "СЦКиИ · Ленина 25 (QuickTickets)",
-        "enabled": True,
-    },
-    {
-        "url": "https://sevastopol.kassa24.ru/",
-        "kind": "kassa24",
-        "title": "Kassa24 · Севастополь",
-        "enabled": True,
-    },
-    {
-        "url": "https://t.me/s/afisha_payberry",
-        "kind": "tg_channel",
-        "title": "Payberry Афиша (Telegram)",
-        "enabled": True,
-    },
-    {
-        "url": "https://t.me/s/new_chersones",
-        "kind": "tg_channel",
-        "title": "Новый Херсонес (Telegram)",
-        "enabled": True,
-    },
-    {
-        "url": "https://t.me/s/concert_crimea",
-        "kind": "tg_channel",
-        "title": "Музыка на закате (Telegram)",
-        "enabled": True,
-    },
-    {
-        "url": "https://t.me/s/zolotayabalka1889",
-        "kind": "tg_channel",
-        "title": "Золотая Балка · винодельня (Telegram)",
-        "enabled": True,
-    },
-    {
-        "url": "https://t.me/s/teatrlunacharskogo",
-        "kind": "tg_channel",
-        "title": "Театр Луначарского (Telegram)",
-        "enabled": True,
-    },
-]
 
 RU_MONTHS: dict[str, int] = {
     "январ": 1,
@@ -121,78 +57,13 @@ RU_MONTH_GEN = (
     "декабря",
 )
 
-TICKET_DOMAINS = (
-    "kassa24.ru",
-    "quicktickets.ru",
-    "payberry.ru",
-    "afishagoroda.ru",
-    "ticketscloud.com",
-    "nethouse.ru",
-    "timepad.ru",
-    "qtickets.ru",
-    "radario.ru",
-    "intickets.ru",
-    "orbilet.ru",
-    "afisha.yandex.ru",
-)
-
-STOP_WORDS_GIVEAWAY = (
-    "итоги розыгрыша",
-    "победитель розыгрыша",
-    "условия розыгрыша",
-    "поздравляем с днем рождения",
-    "свой день рождения отмечает",
-)
-
-
 def now_msk() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None) + MSK_OFFSET
-
-
-def normalize_source_input(raw: str) -> dict | None:
-    """Превращает @channel, t.me/channel или любой https://... в аккуратный источник парсера."""
-    s = (raw or "").strip()
-    if not s:
-        return None
-    if s.startswith("@"):
-        slug = re.sub(r"[^A-Za-z0-9_]", "", s[1:])
-        if not slug:
-            return None
-        return {"url": f"https://t.me/s/{slug}", "kind": "tg_channel", "title": f"@{slug} (Telegram)", "enabled": True}
-
-    if s.startswith(("t.me/", "https://t.me/", "http://t.me/")):
-        parsed = urllib.parse.urlparse(s if "://" in s else "https://" + s)
-        parts = [p for p in parsed.path.split("/") if p]
-        if not parts:
-            return None
-        slug = parts[1] if parts[0] == "s" and len(parts) > 1 else parts[0]
-        slug = re.sub(r"[^A-Za-z0-9_]", "", slug)
-        if not slug:
-            return None
-        return {"url": f"https://t.me/s/{slug}", "kind": "tg_channel", "title": f"@{slug} (Telegram)", "enabled": True}
-
-    if not s.startswith(("http://", "https://")):
-        s = "https://" + s
-    parsed = urllib.parse.urlparse(s)
-    host = (parsed.netloc or "").lower()
-    if not host:
-        return None
-    if "afishagoroda.ru" in host:
-        kind = "afishagoroda"
-    elif "quicktickets.ru" in host:
-        kind = "quicktickets"
-    elif "kassa24.ru" in host:
-        kind = "kassa24"
-    else:
-        kind = "web_generic"
-    return {"url": s, "kind": kind, "title": host, "enabled": True}
 
 
 def ensure_events_store(state_dict: dict) -> dict:
     """Гарантирует структуру хранилища событий внутри состояния бота."""
     hub = state_dict.setdefault("events_hub", {})
-    if not hub.get("sources"):
-        hub["sources"] = [dict(x) for x in DEFAULT_EVENT_SOURCES]
     hub.setdefault("items", {})  # {event_id: dict}
     hub.setdefault("seen_hashes", [])  # последние 1500 ключей дедупликации
     hub.setdefault("channel", "@Sevastopol_AI")
@@ -274,12 +145,22 @@ def parse_ru_datetime(text: str, ref: datetime | None = None) -> tuple[str | Non
 
     # Время начала ЧЧ:ММ (игнорируем длительность и годы)
     time_str = ""
-    m_time = re.search(r"(?:в\s+|начало[:\s]+|\|\s*|[•·]\s*|\b)([01]?\d|2[0-3])[:.]([0-5]\d)\b", low)
+    # Сначала срезаем даты ДД.ММ(.ГГГГ), чтобы «17.09.2026» не читалось как время 17:09
+    clean = re.sub(r"\b[0-3]?\d\.(?:0?[1-9]|1[0-2])\.(?:202\d|20\d{2})\b", " ", low)
+    m_time = re.search(r"(?:в\s+|начало[:\s]+|\|\s*|[•·]\s*|\b)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.\d)\b", clean)
     if m_time:
         hh = int(m_time.group(1))
         mm = int(m_time.group(2))
         if 7 <= hh <= 23:
             time_str = f"{hh:02d}:{mm:02d}"
+
+    # 0) ISO-формат ГГГГ-ММ-ДД (так удобно писать в таблице)
+    m_iso = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", low)
+    if m_iso:
+        try:
+            return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).strftime("%Y-%m-%d"), time_str or "19:00"
+        except ValueError:
+            pass
 
     # 1) Числовой формат ДД.ММ.ГГГГ или ДД.ММ
     m_num = re.search(r"\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])(?:\.(202\d))?\b", low)
@@ -441,348 +322,6 @@ def parse_Event_from_forwarded(
 
 
 # ────────────────────── ПАРСЕРЫ ИСТОЧНИКОВ ──────────────────────
-
-def _http_get(url: str, timeout: int = 20) -> str:
-    r = requests.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT, "Accept-Language": "ru-RU,ru;q=0.9"})
-    r.raise_for_status()
-    return r.text
-
-
-def scrape_tg_channel_web(url: str, source_title: str = "") -> list[dict]:
-    """Парсит публичную веб-ленту Telegram-канала https://t.me/s/<channel> без API-ключей юзербота."""
-    html_doc = _http_get(url)
-    soup = BeautifulSoup(html_doc, "html.parser")
-    out: list[dict] = []
-    ref = now_msk()
-
-    for wrap in soup.select(".tgme_widget_message_wrap"):
-        text_el = wrap.select_one(".tgme_widget_message_text")
-        if not text_el:
-            continue
-        raw_text = text_el.get_text("\n", strip=True)
-        low = raw_text.lower()
-        if len(raw_text) < 40:
-            continue
-        if any(sw in low for sw in STOP_WORDS_GIVEAWAY):
-            continue
-        # Если канал общекрымский — фильтруем чужие города, когда Севастополь не упомянут
-        if any(c in low for c in ("симферополь", "евпатори", "керч", "феодоси")) and "севастопол" not in low and "балаклав" not in low:
-            continue
-
-        ev_date, ev_time = parse_ru_datetime(raw_text, ref=ref)
-        if not ev_date:
-            continue
-        try:
-            if datetime.strptime(ev_date, "%Y-%m-%d").date() < ref.date():
-                continue
-        except ValueError:
-            continue
-
-        # Вытаскиваем фото из background-image превью поста
-        photo_url = ""
-        photo_el = wrap.select_one(".tgme_widget_message_photo_wrap")
-        if photo_el and photo_el.get("style"):
-            m_bg = re.search(r"url\(['\"]?(https?://[^'\")]+)['\"]?\)", photo_el["style"])
-            if m_bg:
-                photo_url = m_bg.group(1)
-
-        links = [a.get("href", "") for a in text_el.select("a[href]")]
-        post_link_el = wrap.select_one("a.tgme_widget_message_date")
-        post_url = post_link_el["href"] if post_link_el and post_link_el.get("href") else url
-
-        parsed = parse_Event_from_forwarded(raw_text, entities_urls=links, photo_file_id=photo_url)
-        if not parsed["buy_url"]:
-            parsed["buy_url"] = post_url
-        parsed["source"] = source_title or url
-        out.append(parsed)
-
-    return out
-
-
-def scrape_afishagoroda(url: str, source_title: str = "") -> list[dict]:
-    """Парсит афишу Севастополя sev.afishagoroda.ru."""
-    html_doc = _http_get(url)
-    soup = BeautifulSoup(html_doc, "html.parser")
-    out: list[dict] = []
-    ref = now_msk()
-    seen_hrefs: set[str] = set()
-
-    for a in soup.select("a[href*='/events/']"):
-        href = a.get("href", "")
-        if not href or href.endswith("/events") or href.endswith("/events/"):
-            continue
-        full_url = urllib.parse.urljoin("https://sev.afishagoroda.ru", href)
-        if full_url in seen_hrefs:
-            continue
-        title = a.get_text(" ", strip=True)
-        if not title or len(title) < 3 or title.lower() in ("купить билеты", "подробнее", "вся афиша"):
-            continue
-
-        card = a.find_parent(["li", "article", "div"])
-        blob = card.get_text(" ", strip=True) if card else title
-        ev_date, ev_time = parse_ru_datetime(blob, ref=ref)
-        if not ev_date:
-            # Ищем заголовок секции дня выше
-            prev_h = a.find_previous(["h2", "h3", "h4"])
-            if prev_h:
-                ev_date, _ = parse_ru_datetime(prev_h.get_text(" ", strip=True), ref=ref)
-        if not ev_date:
-            continue
-
-        place = "Севастополь"
-        if card:
-            pl_a = card.select_one("a[href*='/places/']")
-            if pl_a:
-                place = pl_a.get_text(" ", strip=True) or place
-
-        photo_url = ""
-        if card:
-            img = card.select_one("img")
-            if img:
-                src = img.get("data-src") or img.get("src") or ""
-                if src and not src.endswith(".svg"):
-                    photo_url = urllib.parse.urljoin(url, src)
-
-        price = extract_price(blob)
-        seen_hrefs.add(full_url)
-        ev_id = make_event_id(title, ev_date)
-        out.append(
-            {
-                "id": ev_id,
-                "title": title,
-                "date": ev_date,
-                "time": ev_time,
-                "place": place,
-                "price": price,
-                "category": guess_category(title, blob),
-                "description": "",
-                "photo": photo_url,
-                "buy_url": full_url,
-                "source": source_title or "Афиша Города",
-                "status": "pending",
-                "publish_at": default_publish_at(ev_date, ev_time, ref=ref),
-                "posted_at": None,
-                "created_at": ref.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-        )
-    return out
-
-
-def scrape_quicktickets(url: str, source_title: str = "") -> list[dict]:
-    """Парсит репертуар площадок Севастополя на QuickTickets (Театр Луначарского, СЦКиИ и др.)."""
-    html_doc = _http_get(url)
-    soup = BeautifulSoup(html_doc, "html.parser")
-    out: list[dict] = []
-    ref = now_msk()
-
-    venue_h1 = soup.select_one("h1")
-    venue_name = venue_h1.get_text(" ", strip=True) if venue_h1 else (source_title or "Севастополь")
-
-    for h3 in soup.select("h3"):
-        a_title = h3.select_one("a[href]")
-        if not a_title:
-            continue
-        raw_title = a_title.get_text(" ", strip=True)
-        title = re.sub(r"\s*\d{1,2}\+\s*$", "", raw_title).strip()
-        if not title:
-            continue
-
-        block = h3.find_parent(["div", "li", "article"]) or h3.parent
-        photo_url = ""
-        if block:
-            img = block.select_one("img[src]")
-            if img and img.get("src"):
-                photo_url = urllib.parse.urljoin(url, img["src"])
-
-        # Сеансы лежат ссылками вида /s3913 с датой и временем
-        session_links = block.select("a[href*='/s']") if block else []
-        for s_a in session_links[:2]:
-            s_txt = s_a.get_text(" ", strip=True)
-            ev_date, ev_time = parse_ru_datetime(s_txt, ref=ref)
-            if not ev_date:
-                continue
-            buy_url = urllib.parse.urljoin(url, s_a.get("href", ""))
-            ev_id = make_event_id(title, ev_date)
-            out.append(
-                {
-                    "id": ev_id,
-                    "title": title,
-                    "date": ev_date,
-                    "time": ev_time,
-                    "place": venue_name,
-                    "price": "",
-                    "category": guess_category(title, venue_name),
-                    "description": "",
-                    "photo": photo_url,
-                    "buy_url": buy_url,
-                    "source": source_title or "QuickTickets",
-                    "status": "pending",
-                    "publish_at": default_publish_at(ev_date, ev_time, ref=ref),
-                    "posted_at": None,
-                    "created_at": ref.strftime("%Y-%m-%d %H:%M:%S"),
-                }
-            )
-    return out
-
-
-def scrape_kassa24(url: str, source_title: str = "") -> list[dict]:
-    """Парсит концерты и спектакли Севастополя на sevastopol.kassa24.ru (пропуская рядовые киносеансы)."""
-    html_doc = _http_get(url)
-    soup = BeautifulSoup(html_doc, "html.parser")
-    out: list[dict] = []
-    ref = now_msk()
-    seen: set[str] = set()
-
-    for a in soup.select("a[href*='/event/']"):
-        href = a.get("href", "")
-        full_url = urllib.parse.urljoin("https://sevastopol.kassa24.ru", href)
-        if full_url in seen:
-            continue
-        blob = a.get_text("\n", strip=True)
-        if not blob or len(blob) < 10:
-            continue
-        low = blob.lower()
-        if low.startswith(("кино ", "мультфильм ")):
-            continue
-        lines = [ln.strip() for ln in blob.splitlines() if ln.strip() and ln.strip().lower() not in ("купить", "без сервисного сбора")]
-        if not lines:
-            continue
-        title = lines[0]
-        ev_date, ev_time = parse_ru_datetime(blob, ref=ref)
-        if not ev_date:
-            continue
-
-        place = "Севастополь"
-        for ln in lines[1:]:
-            if "севастополь" in ln.lower() and "/" not in ln:
-                place = ln
-                break
-
-        photo_url = ""
-        for img in a.select("img"):
-            src = img.get("data-src") or img.get("src") or ""
-            if src and "svg-load" not in src and "loader.gif" not in src and "sticker" not in src:
-                photo_url = urllib.parse.urljoin("https://sevastopol.kassa24.ru", src)
-                break
-
-        price = extract_price(blob)
-        seen.add(full_url)
-        ev_id = make_event_id(title, ev_date)
-        out.append(
-            {
-                "id": ev_id,
-                "title": title,
-                "date": ev_date,
-                "time": ev_time,
-                "place": place,
-                "price": price,
-                "category": guess_category(title, blob),
-                "description": "",
-                "photo": photo_url,
-                "buy_url": full_url,
-                "source": source_title or "Kassa24",
-                "status": "pending",
-                "publish_at": default_publish_at(ev_date, ev_time, ref=ref),
-                "posted_at": None,
-                "created_at": ref.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-        )
-    return out
-
-
-def scrape_generic_web(url: str, source_title: str = "") -> list[dict]:
-    """Универсальный парсер для любых добавленных сайтов (JSON-LD Event + OpenGraph)."""
-    html_doc = _http_get(url)
-    soup = BeautifulSoup(html_doc, "html.parser")
-    out: list[dict] = []
-    ref = now_msk()
-
-    # OpenGraph карточка одиночного события
-    og_title = soup.find("meta", property="og:title")
-    og_desc = soup.find("meta", property="og:description")
-    og_img = soup.find("meta", property="og:image")
-    page_text = soup.get_text("\n", strip=True)[:4000]
-    ev_date, ev_time = parse_ru_datetime(page_text, ref=ref)
-    if og_title and og_title.get("content") and ev_date:
-        title = og_title["content"].strip()
-        desc = (og_desc.get("content") or "").strip() if og_desc else ""
-        photo = (og_img.get("content") or "").strip() if og_img else ""
-        out.append(
-            {
-                "id": make_event_id(title, ev_date),
-                "title": title[:95],
-                "date": ev_date,
-                "time": ev_time,
-                "place": "Севастополь",
-                "price": extract_price(page_text),
-                "category": guess_category(title, desc),
-                "description": desc[:380],
-                "photo": photo,
-                "buy_url": url,
-                "source": source_title or url,
-                "status": "pending",
-                "publish_at": default_publish_at(ev_date, ev_time, ref=ref),
-                "posted_at": None,
-                "created_at": ref.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-        )
-    return out
-
-
-def scan_all_sources(hub: dict, max_new: int = 15) -> tuple[list[dict], list[str]]:
-    """Проходит по всем включённым источникам, отсеивает дубли и возвращает новые кандидаты."""
-    sources = hub.get("sources") or []
-    items: dict = hub.setdefault("items", {})
-    seen: list = hub.setdefault("seen_hashes", [])
-    seen_set = set(seen) | set(items.keys())
-
-    added: list[dict] = []
-    errors: list[str] = []
-
-    for src in sources:
-        if not src.get("enabled", True):
-            continue
-        url = src.get("url", "")
-        kind = src.get("kind", "web_generic")
-        title = src.get("title", url)
-        try:
-            if kind == "tg_channel":
-                found = scrape_tg_channel_web(url, title)
-            elif kind == "afishagoroda":
-                found = scrape_afishagoroda(url, title)
-            elif kind == "quicktickets":
-                found = scrape_quicktickets(url, title)
-            elif kind == "kassa24":
-                found = scrape_kassa24(url, title)
-            else:
-                found = scrape_generic_web(url, title)
-        except Exception as e:
-            errors.append(f"{title}: {type(e).__name__}")
-            continue
-
-        for ev in found:
-            # Прошедшие даты не тащим в базу — это главный источник мусора в очереди
-            if is_past_event(ev):
-                continue
-            ev_id = ev["id"]
-            if ev_id in seen_set:
-                continue
-            seen_set.add(ev_id)
-            seen.append(ev_id)
-            items[ev_id] = ev
-            added.append(ev)
-            if len(added) >= max_new:
-                break
-        if len(added) >= max_new:
-            break
-
-    if len(seen) > 1500:
-        del seen[:-1200]
-    hub["last_scan_at"] = now_msk().strftime("%d.%m.%Y %H:%M")
-    return added, errors
-
-
-# ────────────────────── ФОРМАТИРОВАНИЕ ПОСТОВ И КАРУСЕЛИ ──────────────────────
 
 def format_human_date(date_str: str, time_str: str = "") -> str:
     try:

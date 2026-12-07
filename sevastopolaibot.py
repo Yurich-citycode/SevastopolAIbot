@@ -2458,9 +2458,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data == "ev_list_all":
         await show_events_list_compact(call)
 
-    elif data.startswith("evadm_"):
-        await handle_event_admin_callback(call)
-
     elif data == "adm_root":
         if is_admin(call.from_user.id):
             await edit_or_reply_text(call, ADMIN_MENU_TEXT, admin_menu_kb())
@@ -2473,9 +2470,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         if is_admin(call.from_user.id):
             await send_admin_numbers(call.message.chat.id)
         await call.answer()
-
-    elif data.startswith("afish_"):
-        await handle_afisha_callback(call, data.split("afish_", 1)[1])
 
 
 # ────────────────────── сообщения ──────────────────────
@@ -3056,49 +3050,6 @@ async def cmd_reports(message: types.Message):
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
-@dp.message(Command("guide", "info", "help_base"))
-async def cmd_guide(message: types.Message):
-    """/guide — как заполнять базу и что делать каждую неделю."""
-    text = (
-        "<b>📘 Как вести базу</b>\n\n"
-        "<b>Заполняем только мы с Вадиком.</b> Жители присылают идеи через форму «Предложить место», "
-        "мы проверяем и вписываем строку сами.\n\n"
-        "<b>Сеть = много строк, по одной на точку.</b> У «Т.Д.» 29 адресов — это 29 строк, "
-        "и это правильно: человек ищет ближайшую точку, бот считает расстояние до каждой.\n"
-        "Повтор — только когда совпадают и название, и адрес.\n\n"
-        "<b>Обязательные поля:</b>\n"
-        "• место: Категория, Название, Описание, Адрес, Район, Координаты, Фото, Время\n"
-        "• локация: Категория, Название, Описание, Ориентир, Координаты, Фото\n"
-        "• событие: Категория, Дата (ДД.ММ.ГГГГ), Место, Название, Описание\n\n"
-        "<b>Категория строго из списка</b>, иначе место не появится в меню.\n\n"
-        "<b>Фото — прямая ссылка</b> на картинку (.jpg/.png/XXXL), не страница заведения.\n\n"
-        "<b>Каждую неделю:</b>\n"
-        "1. 3–5 событий на выходные\n"
-        "2. 2–3 новых места\n"
-        "3. /check_base — проверить ошибки\n\n"
-        "Полная инструкция: docs/BASE_GUIDE.md в репозитории бота."
-    )
-    await message.answer(text[:4000], parse_mode="HTML")
-
-
-
-
-@dp.message(Command("check_base"))
-async def cmd_check_base(message: types.Message):
-    """/check_base — проверка таблицы: пустые строки, места без адреса и фото, настоящие повторы."""
-    if not is_admin(message.from_user.id):
-        return
-    await message.answer("Считаю… 🔎")
-    report = db_health.audit_all(all_sheets_raw(), DB_ARCHIVE)
-    await message.answer(db_health.format_audit(report)[:4000], parse_mode="HTML")
-
-
-
-
-
-
-
-
 @dp.message(Command("whoami"))
 async def cmd_whoami(message: types.Message):
     """/whoami — мой Telegram ID и роль в боте."""
@@ -3265,16 +3216,12 @@ def admin_section_text(section: str) -> str:
     if section == "events":
         return (
             "📅 <b>События</b>\n\n"
-            "<code>/afisha</code> — цифры и кнопки\n"
-            "<code>/scan_events</code> — собрать свежие анонсы\n"
-            "<code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code> — время выхода поста\n\n"
-            "<i>Или перешли боту пост с афишей — сделаю карточку.</i>"
+            "События добавляются в таблицу, лист «События».\n"
+            "Бот сам подхватит их в разделе «📅 События» у людей."
         )
     if section == "base":
         return (
             "🧹 <b>База</b>\n\n"
-            "<code>/guide</code> — как вести базу\n"
-            "<code>/check_base</code> — пустые строки и повторы\n"
             "<code>/reports</code> — жалобы жителей\n"
             "<code>/backup</code> — выгрузка данных"
         )
@@ -3289,7 +3236,8 @@ def admin_section_text(section: str) -> str:
     if section == "stats":
         return (
             "📊 <b>Аналитика</b>\n\n"
-            "Сколько людей, действий, XP и что популярно."
+            "Сколько людей, действий, XP и что популярно.\n"
+            "Нажми «Показать цифры»."
         )
     return ADMIN_MENU_TEXT
 
@@ -3302,7 +3250,10 @@ async def show_admin_section(call: types.CallbackQuery, section: str):
     if section not in ADMIN_SECTIONS:
         await call.answer()
         return
-    rows = [[InlineKeyboardButton(text="◀️ Назад", callback_data="adm_root")]]
+    rows = []
+    if section == "stats":
+        rows.append([InlineKeyboardButton(text="📊 Показать цифры", callback_data="adm_numbers")])
+    rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="adm_root")])
     await edit_or_reply_text(call, admin_section_text(section),
                              InlineKeyboardMarkup(inline_keyboard=rows))
     await call.answer()
@@ -3471,340 +3422,6 @@ async def handle_user_location(message: types.Message, state: FSMContext):
 
 # ────────────────────── СОБЫТИЯ: ПАРСЕР, МОДЕРАЦИЯ, АВТОПОСТИНГ (@Sevastopol_AI) ──────────────────────
 
-def _event_moderation_kb(ev_id: str, status: str = "pending") -> InlineKeyboardMarkup:
-    rows = [
-        [
-            InlineKeyboardButton(text="⚡ В канал сейчас", callback_data=f"evadm_now_{ev_id}"),
-            InlineKeyboardButton(text="⏰ По расписанию + в бот", callback_data=f"evadm_sched_{ev_id}"),
-        ],
-        [
-            InlineKeyboardButton(text="🤖 Только в бота", callback_data=f"evadm_bot_{ev_id}"),
-            InlineKeyboardButton(text="🗑 Скрыть", callback_data=f"evadm_del_{ev_id}"),
-        ],
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-async def _send_moderation_card(chat_id: int, ev: dict):
-    preview = events_hub.build_moderation_preview(ev)
-    kb = _event_moderation_kb(ev["id"], ev.get("status", "pending"))
-    photo = ev.get("photo") or ""
-    if photo:
-        try:
-            await bot.send_photo(chat_id=chat_id, photo=photo, caption=preview[:1000], reply_markup=kb, parse_mode="HTML")
-            return
-        except Exception as e:
-            logger.warning("Превью события без фото (%s)", e)
-    await bot.send_message(chat_id=chat_id, text=preview, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
-
-
-# ────────────────────── сводка новых событий одним экраном ──────────────────────
-
-def _short_md(d) -> str:
-    """«05.12» — короткая дата для списков."""
-    if d is None:
-        return "—.—"
-    return d.strftime("%d.%m")
-
-
-def _pending_events(limit: int = 40) -> list[dict]:
-    """Ожидающие решения, только актуальные, по дате."""
-    items = [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "pending"]
-    fresh, _ = events_hub.split_fresh_and_past(items)
-    fresh.sort(key=lambda x: (str(x.get("date") or "9999"), str(x.get("time") or "99:99")))
-    return fresh[:limit]
-
-
-async def publish_event_to_channel(ev: dict) -> tuple[bool, str]:
-    """Публикует событие в @Sevastopol_AI с афишей и кнопками «🎟 Билеты» + «🧭 Открыть гид»."""
-    target_channel = EVENTS_HUB.get("channel") or CHANNEL_ID or "@Sevastopol_AI"
-    me = await bot.get_me()
-    bot_uname = me.username or "SevastopolAiBot"
-    post_html = events_hub.build_channel_post(ev, bot_username=bot_uname)
-
-    btn_rows = []
-    buy_url = clean_url(ev.get("buy_url") or "")
-    if buy_url:
-        btn_rows.append([InlineKeyboardButton(text="🎟 Билеты и подробности", url=buy_url)])
-    btn_rows.append([InlineKeyboardButton(text="🧭 Открыть гид Sevastopol AI", url=f"https://t.me/{bot_uname}?start=src_afisha")])
-    markup = InlineKeyboardMarkup(inline_keyboard=btn_rows)
-
-    photo = ev.get("photo") or ""
-    try:
-        if photo:
-            try:
-                await bot.send_photo(chat_id=target_channel, photo=photo, caption=post_html[:1020], reply_markup=markup, parse_mode="HTML")
-            except Exception:
-                await bot.send_message(chat_id=target_channel, text=post_html, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
-        else:
-            await bot.send_message(chat_id=target_channel, text=post_html, reply_markup=markup, parse_mode="HTML", disable_web_page_preview=True)
-    except Exception as e:
-        return False, str(e)
-
-    ev["status"] = "posted"
-    ev["posted_at"] = events_hub.now_msk().strftime("%d.%m.%Y %H:%M")
-    save_state()
-    return True, target_channel
-
-
-async def handle_event_admin_callback(call: types.CallbackQuery):
-    if not is_admin(call.from_user.id):
-        await call.answer("Только для администратора", show_alert=True)
-        return
-    parts = (call.data or "").split("_", 2)
-    if len(parts) < 3:
-        return
-    action, ev_id = parts[1], parts[2]
-    items = EVENTS_HUB.setdefault("items", {})
-    ev = items.get(ev_id)
-    if not ev:
-        await call.answer("Событие не найдено", show_alert=True)
-        return
-
-    if action == "now":
-        ok, info = await publish_event_to_channel(ev)
-        if ok:
-            note = f"✅ Опубликовано в {info} и добавлено в раздел «📅 События»!"
-        else:
-            note = f"⚠️ Не удалось отправить в канал ({info}). Проверь, что бот добавлен админом в {EVENTS_HUB.get('channel', '@Sevastopol_AI')}."
-            await call.message.answer(note)
-            return
-    elif action == "sched":
-        ev["status"] = "scheduled"
-        if not ev.get("publish_at"):
-            ev["publish_at"] = events_hub.default_publish_at(ev.get("date", ""), ev.get("time", ""))
-        save_state()
-        note = f"⏰ Поставлено в автопостинг на {ev['publish_at']} МСК + уже видно в боте!"
-    elif action == "bot":
-        ev["status"] = "bot_only"
-        save_state()
-        note = "🤖 Добавлено в афишу внутри бота (без отдельного поста в канал)."
-    elif action == "del":
-        ev["status"] = "rejected"
-        save_state()
-        note = "🗑 Событие скрыто."
-    else:
-        return
-
-    updated_preview = events_hub.build_moderation_preview(ev) + f"\n\n<b>{esc(note)}</b>"
-    try:
-        if call.message.photo:
-            await call.message.edit_caption(caption=updated_preview[:1020], reply_markup=None, parse_mode="HTML")
-        else:
-            await call.message.edit_text(text=updated_preview, reply_markup=None, parse_mode="HTML", disable_web_page_preview=True)
-    except Exception:
-        await call.message.answer(note)
-
-
-@dp.message(Command("events_panel", "afisha"))
-async def cmd_events_panel(message: types.Message):
-    """Центр управления событиями, источниками и очередью автопостинга."""
-    if not is_admin(message.from_user.id):
-        return
-    items = EVENTS_HUB.get("items") or {}
-    pending = sum(1 for v in items.values() if v.get("status") == "pending")
-    sched = [v for v in items.values() if v.get("status") == "scheduled"]
-    active_bot = len(events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События")))
-    srcs = EVENTS_HUB.get("sources") or []
-    en_srcs = sum(1 for s in srcs if s.get("enabled", True))
-
-    # Сначала цифры, потом кнопки. Никаких списков команд текстом.
-    fixed_now = events_hub.sweep_past_events(EVENTS_HUB)
-    items = EVENTS_HUB.get("items") or {}
-    pending = sum(1 for v in items.values() if v.get("status") == "pending")
-    sched = [v for v in items.values() if v.get("status") == "scheduled"]
-    lines = [
-        "📅 <b>События</b>",
-        "",
-        f"В афише бота · <b>{active_bot}</b>",
-        f"Ждут решения · <b>{pending}</b>",
-        f"В очереди на пост · <b>{len(sched)}</b>",
-        f"Источники · <b>{en_srcs}/{len(srcs)}</b>",
-        "",
-        f"<i>Обход: {esc(EVENTS_HUB.get('last_scan_at') or 'ещё не запускался')}</i>",
-    ]
-    rows = [
-        [InlineKeyboardButton(text="🔎 Собрать свежие", callback_data="afish_scan")],
-        [
-            InlineKeyboardButton(text="⏳ Ждут решения", callback_data="afish_pending"),
-            InlineKeyboardButton(text="⏰ В канале", callback_data="afish_queue"),
-        ],
-        [
-            InlineKeyboardButton(text="📰 Дайджест выходных", callback_data="afish_digest"),
-            InlineKeyboardButton(text="📡 Источники", callback_data="afish_sources"),
-        ],
-    ]
-    await message.answer(
-        "\n".join(lines),
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-    )
-
-
-async def handle_afisha_callback(call: types.CallbackQuery, action: str):
-    """Кнопки панели «События» — без набора команд вручную."""
-    if not is_admin(call.from_user.id):
-        await call.answer("Только для администратора", show_alert=True)
-        return
-
-    if action == "scan":
-        await call.answer("Обхожу источники…")
-        loop = asyncio.get_running_loop()
-        added, errors = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 10)
-        save_state()
-        fresh, past = events_hub.split_fresh_and_past(added)
-        for ev in past:
-            if ev.get("status") == "pending":
-                ev["status"] = "expired"
-        if past:
-            save_state()
-        if not fresh:
-            tail = f"\n<i>Прошедших отброшено: {len(past)}</i>" if past else ""
-            note = f"\n<i>Недоступны: {', '.join(errors[:3])}</i>" if errors else ""
-            await call.message.answer(f"✅ Новых актуальных анонсов нет.{tail}{note}", parse_mode="HTML")
-            return
-        await call.message.answer(f"📬 Новых событий: <b>{len(fresh)}</b>. Показываю по одному.")
-        for ev in fresh[:10]:
-            await _send_moderation_card(call.message.chat.id, ev)
-        return
-
-    if action == "pending":
-        pending = _pending_events(limit=10)
-        if not pending:
-            await call.answer("Очередь пуста — всё разобрано ✨", show_alert=True)
-            return
-        await call.message.answer(f"📬 Ждут решения: <b>{len(pending)}</b>. Показываю по одному.")
-        for ev in pending:
-            await _send_moderation_card(call.message.chat.id, ev)
-        await call.answer()
-        return
-
-    if action == "queue":
-        sched = sorted(
-            [v for v in (EVENTS_HUB.get("items") or {}).values() if v.get("status") == "scheduled"],
-            key=lambda x: str(x.get("publish_at") or ""),
-        )
-        if not sched:
-            await call.answer("В очереди на пост пока пусто", show_alert=True)
-            return
-        lines = ["⏰ <b>Очередь в канал</b>", ""]
-        for ev in sched[:15]:
-            t = str(ev.get("title") or "")[:44]
-            lines.append(f"<b>{esc(str(ev.get('publish_at') or '—'))}</b>\n  · {esc(t)}")
-        await call.message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
-        await call.answer()
-        return
-
-    if action == "digest":
-        await call.answer("Собираю дайджест…")
-        sheet_events = get_places_from_sheet("События")
-        upcoming = events_hub.get_approved_upcoming_events(EVENTS_HUB, sheet_events)
-        if not upcoming:
-            await call.message.answer("На выходных пока пусто — добавь события.")
-            return
-        tg_html, ig_plain = events_hub.build_weekend_digest(upcoming)
-        await call.message.answer(tg_html, parse_mode="HTML", disable_web_page_preview=True)
-        await call.message.answer(f"<i>Текст для Инсты:</i>\n<pre>{esc(ig_plain[:2500])}</pre>", parse_mode="HTML")
-        return
-
-    if action == "sources":
-        srcs = EVENTS_HUB.setdefault("sources", [dict(x) for x in events_hub.DEFAULT_EVENT_SOURCES])
-        lines = ["📡 <b>Источники</b>", ""]
-        for idx, s in enumerate(srcs, 1):
-            flag = "✅" if s.get("enabled", True) else "⏸"
-            lines.append(f"{idx}. {flag} {esc(s.get('title', ''))}")
-        lines += ["", "<i>Источники уже подключены. Изменить — вручную в bot_state.json.</i>"]
-        await call.message.answer("\n".join(lines), parse_mode="HTML", disable_web_page_preview=True)
-        await call.answer()
-        return
-
-    await call.answer()
-
-
-@dp.message(Command("scan_events"))
-async def cmd_scan_events(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    status_msg = await message.answer("🔎 Обхожу площадки и ТГ-каналы Севастополя...")
-    loop = asyncio.get_running_loop()
-    added, errors = await loop.run_in_executor(None, events_hub.scan_all_sources, EVENTS_HUB, 10)
-    save_state()
-    err_note = f"\n<i>Пропущены (недоступны): {', '.join(errors[:3])}</i>" if errors else ""
-    fresh, past = events_hub.split_fresh_and_past(added)
-    for ev in past:
-        if ev.get("status") == "pending":
-            ev["status"] = "expired"
-    if past:
-        save_state()
-
-    if not fresh:
-        pending_list = _pending_events(limit=5)
-        if pending_list:
-            await status_msg.edit_text(
-                f"📬 Новых сверх собранных нет — показываю, что ждёт решения ({len(pending_list)}).",
-                parse_mode="HTML")
-            for ev in pending_list:
-                await _send_moderation_card(message.chat.id, ev)
-        else:
-            tail = f"\n<i>Прошедших отброшено: {len(past)}</i>" if past else ""
-            await status_msg.edit_text(f"✅ Все свежие анонсы уже обработаны!{tail}{err_note}", parse_mode="HTML")
-        return
-
-    await status_msg.edit_text(f"📬 Свежих анонсов: <b>{len(fresh)}</b>. Показываю по одному.{err_note}", parse_mode="HTML")
-    for ev in fresh[:10]:
-        await _send_moderation_card(message.chat.id, ev)
-
-
-@dp.message(Command("set_pub"))
-async def cmd_set_pub_time(message: types.Message):
-    if not is_admin(message.from_user.id):
-        return
-    args = _cmd_args(message)
-    if len(args) < 3:
-        await message.answer("Формат: <code>/set_pub ID ГГГГ-ММ-ДД ЧЧ:ММ</code>", parse_mode="HTML")
-        return
-    ev_id, d_part, t_part = args[0], args[1], args[2]
-    ev = (EVENTS_HUB.get("items") or {}).get(ev_id)
-    if not ev:
-        await message.answer("⚠️ Событие с таким ID не найдено.")
-        return
-    try:
-        dt = datetime.strptime(f"{d_part} {t_part}", "%Y-%m-%d %H:%M")
-    except ValueError:
-        await message.answer("⚠️ Неверный формат даты. Пример: <code>2026-12-05 19:00</code>", parse_mode="HTML")
-        return
-    ev["publish_at"] = dt.strftime("%Y-%m-%d %H:%M")
-    ev["status"] = "scheduled"
-    save_state()
-    await message.answer(f"✅ Время выхода для «{esc(ev.get('title', ''))}» установлено на <b>{ev['publish_at']} МСК</b>.", parse_mode="HTML")
-
-
-async def events_autopilot_loop():
-    """Фоновый пилот: раз в минуту выпускает запланированные посты в @Sevastopol_AI.
-
-    Автосбор афиш из источников убран: бот больше не присылает сводки «Новые события»
-    сам. События добавляются вручную — /events_panel.
-    """
-    await asyncio.sleep(25)
-    while True:
-        try:
-            # 1) Выпускаем запланированные анонсы по дате и времени МСК
-            due = events_hub.due_scheduled_events(EVENTS_HUB)
-            for ev in due:
-                ok, info = await publish_event_to_channel(ev)
-                if ok and all_admin_ids():
-                    for _uid in all_admin_ids():
-                        await _safe_send(_uid, f"🚀 Автопост вышел в {info}: <b>{esc(ev.get('title', ''))}</b>", parse_mode="HTML")
-                elif not ok:
-                    logger.warning("Автопост %s отложен (%s)", ev.get("id"), info)
-                    # Сдвигаем попытку на 30 минут, чтобы не спамить каждую минуту при ошибке прав
-                    ev["publish_at"] = (events_hub.now_msk() + timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M")
-                    save_state()
-        except Exception as e:
-            logger.error("Ошибка в events_autopilot_loop: %s", e)
-        await asyncio.sleep(60)
-
-
 @dp.message()
 async def fallback_message(message: types.Message, state: FSMContext):
     text = (message.text or message.caption or "").strip()
@@ -3880,10 +3497,9 @@ async def main():
         logger.warning("Не удалось загрузить таблицу при старте: %s", e)
         logger.info("Бот стартует, кэш обновится в фоне")
 
-    global cache_task, maintenance_task, autopilot_task
+    global cache_task, maintenance_task
     cache_task = asyncio.create_task(update_sheets_cache())
     maintenance_task = asyncio.create_task(daily_maintenance())
-    autopilot_task = asyncio.create_task(events_autopilot_loop())
     # Чистое меню команд: юзер видит 5 пунктов, а не простыню из 40
     try:
         await bot.set_my_commands([
