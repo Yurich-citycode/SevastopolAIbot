@@ -2471,6 +2471,48 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
             await send_admin_numbers(call.message.chat.id)
         await call.answer()
 
+    elif data == "ppl_noop":
+        await call.answer()
+
+    elif data.startswith("ppl_s_"):
+        if not is_admin(call.from_user.id):
+            await call.answer("Только для владельца", show_alert=True)
+            return
+        _, _, kind, size, page = data.split("_")
+        text, kb = build_people_view(kind, int(page), int(size))
+        await edit_or_reply_text(call, text, kb)
+        await call.answer()
+
+    elif data.startswith("ppl_p_"):
+        if not is_admin(call.from_user.id):
+            await call.answer("Только для владельца", show_alert=True)
+            return
+        _, _, kind, size, page = data.split("_")
+        text, kb = build_people_view(kind, int(page), int(size))
+        await edit_or_reply_text(call, text, kb)
+        await call.answer()
+
+    elif data == "ppl_find":
+        if not is_admin(call.from_user.id):
+            await call.answer("Только для владельца", show_alert=True)
+            return
+        await call.message.answer(
+            "🔍 <b>Кого ищем?</b>\n\n"
+            "Пришли одним сообщением: номер паспорта <code>CC-999216</code> или тег <code>@PavelYuRichRWA</code>.",
+            parse_mode="HTML")
+        await state.update_data(people_find=True)
+        await call.answer()
+
+    elif data == "ppl_export":
+        if not is_admin(call.from_user.id):
+            await call.answer("Только для владельца", show_alert=True)
+            return
+        raw, fname = build_people_export()
+        await call.message.answer_document(
+            types.BufferedInputFile(raw, filename=fname),
+            caption=f"👥 Паспорта: {len(PASSPORTS)}. Открывается в Excel.")
+        await call.answer()
+
 
 # ────────────────────── сообщения ──────────────────────
 
@@ -3196,7 +3238,6 @@ ADMIN_MENU_TEXT = (
 )
 
 ADMIN_SECTIONS = {
-    "events": "📅 События",
     "base": "🧹 База",
     "people": "👥 Люди и доступ",
     "stats": "📊 Аналитика",
@@ -3205,7 +3246,6 @@ ADMIN_SECTIONS = {
 
 def admin_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📅 События", callback_data="adm_sec_events")],
         [InlineKeyboardButton(text="🧹 База", callback_data="adm_sec_base")],
         [InlineKeyboardButton(text="👥 Люди и доступ", callback_data="adm_sec_people"),
          InlineKeyboardButton(text="📊 Аналитика", callback_data="adm_sec_stats")],
@@ -3213,12 +3253,6 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
 
 
 def admin_section_text(section: str) -> str:
-    if section == "events":
-        return (
-            "📅 <b>События</b>\n\n"
-            "События добавляются в таблицу, лист «События».\n"
-            "Бот сам подхватит их в разделе «📅 События» у людей."
-        )
     if section == "base":
         return (
             "🧹 <b>База</b>\n\n"
@@ -3242,6 +3276,139 @@ def admin_section_text(section: str) -> str:
     return ADMIN_MENU_TEXT
 
 
+# ────────────────────── ЛЮДИ: список паспортов с листанием и поиском ──────────────────────
+# Людей смотрят не в JSON, а тут: паспорт, тег, XP, ранг. Сотни и тысячи
+# человек — не проблема: показываем по 10 или 100 за раз, в памяти одна страница.
+
+PEOPLE_PAGE_SIZES = (10, 100)
+
+
+def _people_sorted(kind: str) -> list[tuple[int, dict]]:
+    """Собирает паспорта. kind: "xp" — по XP, "date" — по дате входа."""
+    items = []
+    for uid, p in PASSPORTS.items():
+        if not isinstance(p, dict):
+            continue
+        migrate_passport(p)
+        items.append((uid, p))
+    if kind == "date":
+        items.sort(key=lambda x: str(x[1].get("created_at") or ""), reverse=True)
+    else:
+        items.sort(key=lambda x: (int(x[1].get("xp") or 0), str(x[1].get("created_at") or "")), reverse=True)
+    return items
+
+
+def _people_query(kind: str, query: str) -> list[tuple[int, dict]]:
+    """Поиск по номеру паспорта (CC-999216) или по тегу (@name / name)."""
+    q = (query or "").strip().lstrip("@").lower()
+    if not q:
+        return _people_sorted(kind)
+    found = []
+    for uid, p in _people_sorted(kind):
+        pid = str(p.get("passport_id") or "").lower()
+        uname = str(p.get("username") or "").lower()
+        name = str(p.get("name") or "").lower()
+        if q in pid or q == uname or q in name:
+            found.append((uid, p))
+    return found
+
+
+def _person_line_compact(uid: int, p: dict) -> str:
+    """Одна строка вместо двух — чтобы 100 человек влезали в сообщение."""
+    xp = int(p.get("xp") or 0)
+    tag = f"@{esc(p['username'])}" if p.get("username") else "—"
+    return (f"<code>{esc(p.get('passport_id') or '—')}</code> {esc((p.get('name') or 'Гость')[:18])}"
+            f" · {tag} · {xp} XP")
+
+
+def _person_line(uid: int, p: dict) -> str:
+    xp = int(p.get("xp") or 0)
+    rank = get_rank(xp)
+    tag = f"@{esc(p['username'])}" if p.get("username") else "<i>без тега</i>"
+    status = p.get("status") or "GUEST"
+    line = (f"<code>{esc(p.get('passport_id') or '—')}</code> · {esc(p.get('name') or 'Гость')}\n"
+            f"   🔗 {tag} · ⚡ {xp} XP · {esc(rank)} · 🎫 {esc(status)}")
+    if p.get("club_applied_at"):
+        line += " · ✋ в очереди"
+    return line
+
+
+def build_people_view(kind: str = "xp", page: int = 0, size: int = 10,
+                      query: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    """Экран списка людей: текст + кнопки листания, сортировки и поиска."""
+    people = _people_query(kind, query)
+    total = len(people)
+    size = size if size in PEOPLE_PAGE_SIZES else 10
+    pages = max(1, (total + size - 1) // size)
+    page = max(0, min(page, pages - 1))
+    chunk = people[page * size:(page + 1) * size]
+
+    sort_label = "по XP" if kind == "xp" else "по дате"
+    head = f"👥 <b>Люди</b> · {total}"
+    if query:
+        head += f" · поиск: <code>{esc(query)}</code>"
+    lines = [head, f"<i>Сортировка: {sort_label} · стр. {page + 1}/{pages}</i>", ""]
+    if not chunk:
+        lines.append("Никого не нашёл. Попробуй другой тег или номер паспорта.")
+    if size >= 100:
+        for uid, p in chunk:
+            lines.append(_person_line_compact(uid, p))
+    else:
+        for uid, p in chunk:
+            lines.append(_person_line(uid, p))
+            lines.append("")
+
+    rows = []
+    nav = []
+    if pages > 1:
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="◀", callback_data=f"ppl_p_{kind}_{size}_{page-1}"))
+        nav.append(InlineKeyboardButton(text=f"{page+1}/{pages}", callback_data="ppl_noop"))
+        if page < pages - 1:
+            nav.append(InlineKeyboardButton(text="▶", callback_data=f"ppl_p_{kind}_{size}_{page+1}"))
+    if nav:
+        rows.append(nav)
+
+    rows.append([
+        InlineKeyboardButton(text=("✅ по XP" if kind == "xp" else "по XP"), callback_data=f"ppl_s_xp_{size}_0"),
+        InlineKeyboardButton(text=("✅ по дате" if kind == "date" else "по дате"), callback_data=f"ppl_s_date_{size}_0"),
+    ])
+    rows.append([
+        InlineKeyboardButton(text=("✅ 10" if size == 10 else "10"), callback_data=f"ppl_s_{kind}_10_0"),
+        InlineKeyboardButton(text=("✅ 100" if size == 100 else "100"), callback_data=f"ppl_s_{kind}_100_0"),
+        InlineKeyboardButton(text="🔍 Найти", callback_data="ppl_find"),
+    ])
+    rows.append([
+        InlineKeyboardButton(text="📥 Excel-выгрузка", callback_data="ppl_export"),
+        InlineKeyboardButton(text="◀️ Назад", callback_data="adm_root"),
+    ])
+    text = "\n".join(lines).strip()
+    if len(text) > TEXT_LIMIT:
+        text = text[:TEXT_LIMIT - 60] + "\n…\n<i>Остальные — на следующей странице</i>"
+    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_people_export() -> tuple[bytes, str]:
+    """CSV со всеми паспортами — открывается в Excel. Для тех, кто хочет таблицу."""
+    import csv
+    import io as _io
+    buf = _io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["паспорт", "имя", "тег", "xp", "ранг", "статус", "вход", "в клубе"])
+    for _uid, p in _people_sorted("xp"):
+        w.writerow([
+            p.get("passport_id") or "",
+            p.get("name") or "",
+            ("@" + p["username"]) if p.get("username") else "",
+            int(p.get("xp") or 0),
+            get_rank(int(p.get("xp") or 0)),
+            p.get("status") or "GUEST",
+            str(p.get("created_at") or "")[:19],
+            "да" if p.get("club_applied_at") else "",
+        ])
+    return buf.getvalue().encode("utf-8-sig"), "people.csv"
+
+
 async def show_admin_section(call: types.CallbackQuery, section: str):
     """Раздел панели владельца: текст + кнопки нужных команд, чтобы не набирать руками."""
     if not is_admin(call.from_user.id):
@@ -3253,6 +3420,8 @@ async def show_admin_section(call: types.CallbackQuery, section: str):
     rows = []
     if section == "stats":
         rows.append([InlineKeyboardButton(text="📊 Показать цифры", callback_data="adm_numbers")])
+    if section == "people":
+        rows.append([InlineKeyboardButton(text="👥 Список людей", callback_data="ppl_s_xp_10_0")])
     rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data="adm_root")])
     await edit_or_reply_text(call, admin_section_text(section),
                              InlineKeyboardMarkup(inline_keyboard=rows))
@@ -3425,6 +3594,15 @@ async def handle_user_location(message: types.Message, state: FSMContext):
 @dp.message()
 async def fallback_message(message: types.Message, state: FSMContext):
     text = (message.text or message.caption or "").strip()
+
+    # Поиск человека: владелец нажал «🔍 Найти» и прислал тег или номер паспорта
+    st = await state.get_data()
+    if st.get("people_find") and is_admin(message.from_user.id) and text:
+        await state.update_data(people_find=False)
+        text2, kb = build_people_view("xp", 0, 10, query=text.lstrip("@"))
+        await message.answer(text2, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+        return
+
     if text.startswith(SUGGEST_WEB_PREFIX):
         user = message.from_user
         create_passport_if_not_exists(user)
