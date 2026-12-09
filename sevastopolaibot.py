@@ -49,11 +49,13 @@ BASE_DIR = Path(__file__).resolve().parent
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPREADSHEET_ID = "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"
+DEFAULT_SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
 # Таблица переезжала: старый ID ещё может лежать в .env на сервере (или у Вадика
 # в Colab). Скачиваем по старому адресу — молча берём новый, чтобы база не
 # оставалась пустой.
-OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"}
+# Старые ID — если такой окажется в .env на сервере, бот молча переключится
+# на актуальную таблицу. Сам актуальный ID здесь быть НЕ должен.
+OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM", "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"}
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
