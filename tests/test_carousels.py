@@ -870,15 +870,8 @@ async def t_ref():
     check("повторный /start: метка не перезаписана, ПДн не повторяется",
           bot.PASSPORTS[710014]["source"] == "qr-kofe1" and not any("Политика" in (d.get("text") or "") for _, d in m5.sent))
     check("parse_start_payload: мусор отбрасывается", bot.parse_start_payload("/start src_<b>") == (None, None))
-    # /sources
-    adm = FakeMessage(text="/sources")
-    adm.from_user = FakeUser(id=int(TEST_ADMIN_ID))
-    await bot.cmd_sources(adm)
-    check("/sources показывает метку", "qr-kofe1: 1" in adm.last_text())
-    nadm = FakeMessage(text="/sources")
-    nadm.from_user = FakeUser(id=1)
-    await bot.cmd_sources(nadm)
-    check("/sources не для чужих", not nadm.sent)
+    # /sources удалён вместе с афишами — команды быть не должно
+    check("/sources удалён (афиши убраны)", not hasattr(bot, "cmd_sources"))
 
 asyncio.run(t_ref())
 
@@ -967,9 +960,9 @@ print("== 15. Клуб: лист ожидания, срок хранения, б
 bot.CLUB_SEATS_OPEN = 0
 bot.create_passport_if_not_exists(FakeUser(id=740001, full_name="Ждун"))
 t_club, mk = bot.build_club_view(740001)
-check("клуб: цены 5 108 и 15 108", "5 108 ₽" in t_club and "15 108 ₽" in t_club, t_club)
-check("клуб: 0 мест → лист ожидания", "мест пока нет" in t_club and kb_texts(mk)[0] == [bot.CLUB_JOIN_BUTTON])
-check("клуб: Основатель закрыт, пока владелец не откроет", "откроются позже" in t_club)
+check("клуб: заглушка Soon!", "Soon!" in t_club, t_club)
+check("клуб: кнопка «Хочу в клуб» на месте", kb_texts(mk)[0] == [bot.CLUB_JOIN_BUTTON])
+check("клуб: старых цен в тексте нет", "5 108" not in t_club and "15 108" not in t_club)
 check("клуб: нет жёсткого «15 на партнёра»", "15 на" not in t_club)
 check("клуб: в паспорте есть кнопка City Code", bot.CLUB_INFO_BUTTON in kb_texts(bot.build_passport_view(740001)[1])[0])
 xp0 = bot.PASSPORTS[740001]["xp"]
@@ -978,7 +971,7 @@ r2 = bot.club_join(FakeUser(id=740001, full_name="Ждун"))
 check("заявка: +20 XP один раз", bot.PASSPORTS[740001]["xp"] == xp0 + 20, f"{bot.PASSPORTS[740001]['xp'] - xp0}")
 check("заявка: место в листе ожидания", "место 1" in r1 and "место 1" in r2, r1)
 t_club2, mk2 = bot.build_club_view(740001)
-check("в очереди: показываем место, без кнопки", "место 1" in t_club2 and mk2 is None)
+check("клуб: кнопка остаётся, текст тот же", bot.CLUB_JOIN_BUTTON in kb_texts(mk2)[0] and "Soon!" in t_club2)
 
 # 15.2 Проводник (800+ XP) встаёт выше
 bot.create_passport_if_not_exists(FakeUser(id=740002, full_name="Проводник-2"))
