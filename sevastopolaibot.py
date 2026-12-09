@@ -41,6 +41,7 @@ import card_art
 import city_intel
 import db_health
 import events_hub
+import route_core
 
 # ────────────────────── конфигурация ──────────────────────
 
@@ -144,6 +145,11 @@ EVENTS_HUB: dict = events_hub.ensure_events_store({})
 SETTINGS: dict = {}  # то, что владелец меняет командами: seats_open, founders_open
 DB_ARCHIVE: dict = {}  # убранные из выдачи места: ключ "Лист::название" -> причина
 DB_REPORTS: list[dict] = []  # жалобы жителей «этого больше нет» на проверке у владельцев
+
+# ── маршруты 2.0: точки, прогресс, QR ──
+ROUTE_POINTS: dict[str, list[dict]] = {}  # {route_id: [точки из листа RoutePoints]}
+ROUTE_PROGRESS: dict[str, dict] = {}      # {"uid": {route_id: {visited, started_at, ...}}}
+ROUTE_QR: dict[str, dict] = {}            # {token: {route_id, point_id, status}}
 CHANNEL_ID = env_str("CHANNEL_ID", "@Sevastopol_AI")
 LAST_CACHE_UPDATE = None
 CACHE_LOCK = asyncio.Lock()
@@ -244,6 +250,35 @@ async def refresh_cache_once():
                 else:
                     logger.warning("Кэш: вкладка '%s' не найдена", key)
 
+            # ── маршруты 2.0: точки чек-инов ──
+            # Лист необязательный: нет его или он пустой — бот работает как раньше,
+            # только без кнопки «Идти по маршруту». Ничего не падает.
+            global ROUTE_POINTS
+            points_key = next((n for n in sheets if n.lower() == "routepoints"), None)
+            if points_key:
+                dfp = await loop.run_in_executor(
+                    None,
+                    lambda s=sheets[points_key]: pd.read_excel(excel_file, sheet_name=s).astype(object).where(lambda d: d.notna(), ""),
+                )
+                loaded = route_core.load_points(dfp.to_dict(orient="records"))
+                async with CACHE_LOCK:
+                    ROUTE_POINTS.clear()
+                    ROUTE_POINTS.update(loaded)
+                total_pts = sum(len(v) for v in loaded.values())
+                logger.info("Кэш 'RoutePoints': %d точек на %d маршрутах", total_pts, len(loaded))
+                if total_pts:
+                    # у скольких маршрутов есть Route_ID — иначе точки не привязать
+                    route_ids = {str(pick(r, "Route_ID", "Route ID", "Маршрут_ID")) for r in TABLE_CACHE.get("Маршруты", [])}
+                    route_ids.discard("")
+                    missing = [rid for rid in loaded if rid not in route_ids]
+                    if missing:
+                        logger.warning(
+                            "RoutePoints: %d маршрутов в точках не найдены в листе «Маршруты» "
+                            "(нет колонки Route_ID?): %s", len(missing), ", ".join(missing[:5]),
+                        )
+            else:
+                logger.info("Лист RoutePoints не найден — чек-ины по маршрутам выключены")
+
             LAST_CACHE_UPDATE = datetime.now()
         logger.info("✅ Кэш обновлён")
     finally:
@@ -280,6 +315,307 @@ def all_sheets_raw() -> dict[str, list[dict]]:
     return {name: list(rows) for name, rows in TABLE_CACHE.items()}
 
 
+# ────────────────────── маршруты 2.0: тексты ответов ──────────────────────
+
+def route_checkin_reply(res: dict, route_key: str) -> str:
+    """Ответ на чек-ин. Всегда объясняет, что произошло и что делать."""
+    item = find_route_by_key(route_key) or {}
+    points = route_points_for(item)
+    rid = route_key_of(item) or route_key
+
+    point = res.get("point") or {}
+    title = clean_field(point.get("title") or "точка")
+
+    if not res.get("ok"):
+        reason = res.get("reason")
+        if reason == "out_of_radius":
+            dist = res.get("distance_m") or 0
+            radius = res.get("radius_m") or route_core.DEFAULT_RADIUS_M
+            return (
+                f"📴 <b>До точки {int(dist)} м</b>\n\n"
+                f"Нужно быть в радиусе {int(radius)} м.\n"
+                "Подойди ближе и попробуй снова — или отсканируй QR на месте."
+            )
+        if reason == "point_not_found":
+            return "🤔 Не нашёл эту точку. Открой маршрут заново."
+        if reason == "route_not_found":
+            return "🤔 Маршрут обновился. Открой его заново."
+        return "Не получилось отметиться. Попробуй ещё раз."
+
+    gained = int(res.get("xp") or 0)
+    already = res.get("already")
+    pr = res.get("progress") or {}
+
+    if already:
+        head = f"✅ <b>{esc(title)}</b> — уже отмечена"
+    elif gained:
+        head = f"✅ <b>{esc(title)}</b> засчитано\n\n⚡ <b>+{gained} XP</b>"
+    else:
+        head = f"✅ <b>{esc(title)}</b> засчитано\n\n<i>Дневной лимит XP исчерпан — точка всё равно зачтена.</i>"
+
+    lines = [head]
+    if pr:
+        bar = progress_bar(pr.get("points_done", 0), pr.get("points_total", 0))
+        lines += ["", f"{bar}  <b>{pr.get('points_done', 0)} из {pr.get('points_total', 0)}</b>"]
+    return "\n".join(lines)
+
+
+# ────────────────────── маршруты 2.0: связка с таблицей ──────────────────────
+
+def route_key_of(item: dict) -> str:
+    """Ключ маршрута для поиска точек.
+
+    В листе «Маршруты» колонки Route_ID может не быть — люди правят таблицу
+    руками. Поэтому берём ID, если он есть, иначе точное название.
+    Название в RoutePoints должно совпадать с «Маршруты» один в один.
+    """
+    rid = str(pick(item, "Route_ID", "Route ID", "Маршрут_ID", "ID") or "").strip()
+    if rid:
+        return rid
+    return str(pick(item, "Название") or "").strip()
+
+
+def route_points_for(item: dict) -> list[dict]:
+    """Точки конкретного маршрута. Пустой список = чек-инов нет."""
+    key = route_key_of(item)
+    if not key:
+        return []
+    return list(ROUTE_POINTS.get(key) or [])
+
+
+def has_route_points(item: dict) -> bool:
+    return bool(route_points_for(item))
+
+
+def find_route_by_key(route_key: str) -> dict | None:
+    """Маршрут из кэша по Route_ID или названию.
+
+    Ключ в callback_data может быть обрезан (лимит 64 байта), поэтому
+    допускаем поиск по префиксу — но только если он однозначный:
+    два маршрута на «Морской» не должны молча подменять друг друга.
+    """
+    if not route_key:
+        return None
+    items = get_places_from_sheet("Маршруты")
+    for item in items:
+        if route_key_of(item) == route_key:
+            return item
+    hits = [it for it in items if key_matches(route_key_of(it), route_key)]
+    if len(hits) == 1:
+        return hits[0]
+    if len(hits) > 1:
+        logger.warning("Ключ %r подходит к %d маршрутам — нужен точный", route_key, len(hits))
+    return None
+
+
+def key_matches(key: str, probe: str) -> bool:
+    """Совпадает ли ключ с (возможно обрезанным по байтам) значением из кнопки."""
+    if not key or not probe:
+        return False
+    return key.startswith(probe) or probe.startswith(key)
+
+
+# ────────────────────── маршруты 2.0: XP и прогресс ──────────────────────
+
+def route_user_progress(user_id: int, route_id: str) -> dict:
+    """Запись прогресса человека по маршруту (создаётся при первом касании)."""
+    return route_core.ensure_entry(ROUTE_PROGRESS, user_id, route_id)
+
+
+def cb_trim(prefix: str, key: str, tail: str = "", limit: int = 64) -> str:
+    """Собирает callback_data в 64 БАЙТА: хвост (ID точки) не режем никогда.
+
+    Telegram считает байты, а кириллица — 2 байта на символ: «Морской круг»
+    выглядит коротко, но съедает вдвое больше. Поэтому режем серединный ключ,
+    а не хвост: без Point_ID чек-ин не найдёт точку.
+    """
+    sep = "|"
+    fixed = len(prefix.encode()) + len(sep.encode())
+    tail_b = len(tail.encode())
+    if tail:
+        fixed += tail_b + len(sep.encode())
+    budget = limit - fixed
+    if budget < 0:  # совсем экзотика: хвост сам длиннее лимита
+        while len(tail.encode()) > max(0, limit - len(prefix.encode()) - 2 * len(sep)):
+            tail = tail[:-1]
+        budget = 0
+    raw = str(key or "")
+    while len(raw.encode("utf-8")) > budget and raw:
+        raw = raw[:-1]
+    return sep.join(p for p in (prefix, raw, tail) if p != "")
+
+
+# Дневной кап на маршруты. Отдельный от кнопок: прогулка ≠ клик.
+ROUTE_DAILY_XP_CAP = 300
+
+
+def route_grant_xp(user_id: int, amount: int) -> int:
+    """Начисляет XP за маршрут, уважая дневной кап маршрутов (300/день).
+
+    Кап отдельный от кнопок (DAILY_ACTIVITY_CAP=10): маршрут — это прогулка
+    по городу, а не клик по кнопке. Возвращает реально начисленное (0 = кап).
+    """
+    if amount <= 0:
+        return 0
+    passport = PASSPORTS.get(user_id)
+    if not passport:
+        return 0
+    migrate_passport(passport)
+    today = datetime.now().strftime("%Y-%m-%d")
+    daily = passport.setdefault("daily_xp", {})
+    for old_day in [d for d in list(daily.keys()) if d < today]:
+        daily.pop(old_day, None)
+    # в daily_xp лежат и кнопочные действия (сумма ≤10) — берём только маршрутные
+    used = sum(v for k, v in (daily.get(today) or {}).items() if k.startswith("route:"))
+    room = ROUTE_DAILY_XP_CAP - used
+    if room <= 0:
+        return 0
+    give = min(int(amount), room)
+    daily.setdefault(today, {})[f"route:{now_iso()}"] = give
+    passport["xp"] += give
+    log_action(user_id, passport.get("username") or "", f"ROUTE_XP:+{give}")
+    maybe_unlock_citycode_grant(user_id)
+    save_state()
+    return give
+
+
+def now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def progress_bar(done: int, total: int, width: int = 10) -> str:
+    """Полоска ▓▓▓░░░ — без шрифтов и картинок, работает везде."""
+    if total <= 0:
+        return "░" * width
+    filled = int(round(done / total * width))
+    filled = max(0, min(width, filled))
+    return "▓" * filled + "░" * (width - filled)
+
+
+def route_progress_text(user_id: int, item: dict) -> str:
+    """Экран «я иду по маршруту»: где я, сколько прошёл, что дальше."""
+    rid = route_key_of(item)
+    points = route_points_for(item)
+    entry = route_user_progress(user_id, rid)
+    pr = route_core.route_progress(points, entry)
+    name = clean_field(pick(item, "Название", default="Маршрут"))
+
+    lines = [f"🧭 <b>{esc(name)}</b>", ""]
+
+    if not points:
+        lines.append("Точек пока нет — маршрут появится позже.")
+        return "\n".join(lines)
+
+    bar = progress_bar(pr["points_done"], pr["points_total"])
+    lines.append(f"{bar}  <b>{pr['points_done']} из {pr['points_total']}</b> точек")
+
+    visited = set(entry.get("visited") or [])
+    earned = sum(int(x.get("amount") or 0) for x in (entry.get("xp_log") or []))
+    if earned:
+        lines.append(f"⚡ Набрано: <b>{earned}</b> XP")
+    lines.append("")
+
+    for p in points:
+        mark = "✅" if p["point_id"] in visited else "⬜"
+        suffix = "" if p.get("mandatory", True) else " <i>(необязательная)</i>"
+        lines.append(f"{mark} {esc(p['title'])}{suffix}")
+
+    nxt = route_core.next_point(points, entry)
+    lines.append("")
+    if nxt:
+        lines.append(f"📍 Дальше: <b>{esc(nxt['title'])}</b>")
+        if nxt.get("description"):
+            lines.append(f"<i>{esc(str(nxt['description'])[:200])}</i>")
+    elif pr["status"] == "completed":
+        lines.append("🎉 Маршрут пройден полностью.")
+
+    return "\n".join(lines)
+
+
+def route_progress_kb(user_id: int, item: dict):
+    """Кнопки экрана маршрута: отметить точку, QR, карта, меню."""
+    rid = route_key_of(item)
+    points = route_points_for(item)
+    entry = route_user_progress(user_id, rid)
+    nxt = route_core.next_point(points, entry)
+
+    rows = []
+    if nxt:
+        rows.append([InlineKeyboardButton(
+            text="🎯 Отметиться здесь",
+            callback_data=cb_trim("rt_ci", rid, nxt["point_id"], limit=64),
+        )])
+    rows.append([InlineKeyboardButton(text="📷 У меня QR-код", callback_data=cb_trim("rt_qr", rid))])
+    map_url = clean_url(pick(item, "Ссылка на карту"))
+    if map_url:
+        rows.append([InlineKeyboardButton(text="🗺 Карта маршрута", url=map_url)])
+    rows.append([
+        InlineKeyboardButton(text="⬅️ К маршруту", callback_data=cb_trim("rt_back", rid)),
+        InlineKeyboardButton(text="🏠 Меню", callback_data="main_menu"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ────────────────────── маршруты 2.0: чек-ин ──────────────────────
+
+def route_checkin(user_id: int, username: str, item: dict, point_id: str,
+                  lat: float, lon: float) -> dict:
+    """Проверяет геопозицию и засчитывает точку.
+
+    Возвращает {ok, reason, distance_m, radius_m, xp, progress, point}.
+    Ничего не начисляет при отказе — но попытку пишет в лог, чтобы было видно
+    в аналитике, где люди буксуют.
+    """
+    points = route_points_for(item)
+    point = next((p for p in points if p["point_id"] == point_id), None)
+    if not point:
+        return {"ok": False, "reason": "point_not_found", "xp": 0}
+
+    check = route_core.check_gps(point, lat, lon)
+    if not check["ok"]:
+        log_action(user_id, username,
+                   f"ROUTE_CHECKIN_FAIL:{route_key_of(item)}:{point_id}:{check['reason']}")
+        return {**check, "xp": 0, "point": point}
+
+    rid = route_key_of(item)
+    entry = route_user_progress(user_id, rid)
+    already = point_id in (entry.get("visited") or [])
+    gained = 0
+
+    if not already:
+        entry.setdefault("visited", []).append(point_id)
+        entry["last_at"] = now_iso()
+        if not entry.get("started_at"):
+            entry["started_at"] = now_iso()
+        gained = route_grant_xp(user_id, route_core.xp_for_point(item, len(points)))
+        entry.setdefault("xp_log", []).append(
+            {"point": point_id, "amount": gained, "ts": now_iso()}
+        )
+
+    pr = route_core.route_progress(points, entry)
+    if pr["status"] == "completed" and not entry.get("completed_awarded"):
+        entry["completed_awarded"] = True
+        gained += route_grant_xp(user_id, route_core.XP_ROUTE_DONE)
+        log_action(user_id, username, f"ROUTE_COMPLETED:{rid}")
+
+    log_action(user_id, username, f"ROUTE_CHECKIN:{rid}:{point_id}:{int(already)}:+{gained}")
+    save_state()
+    return {
+        "ok": True, "reason": "accepted",
+        "distance_m": check.get("distance_m"), "radius_m": check.get("radius_m"),
+        "xp": gained, "progress": pr, "point": point, "already": already,
+    }
+
+
+def route_checkin_by_key(user_id: int, username: str, route_key: str, point_id: str,
+                         lat: float, lon: float) -> dict:
+    """То же, но маршрут ищется по ключу из callback_data (там нет всего объекта)."""
+    item = find_route_by_key(route_key)
+    if not item:
+        return {"ok": False, "reason": "route_not_found", "xp": 0}
+    return route_checkin(user_id, username, item, point_id, lat, lon)
+
+
 # ────────────────────── состояние ──────────────────────
 
 def save_state():
@@ -295,6 +631,9 @@ def save_state():
             "settings": SETTINGS,
             "db_archive": DB_ARCHIVE,
             "db_reports": DB_REPORTS[-300:],
+            "route_points": ROUTE_POINTS,
+            "route_progress": ROUTE_PROGRESS,
+            "route_qr": ROUTE_QR,
         }
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -381,6 +720,12 @@ def load_state():
             DB_ARCHIVE.update(data["db_archive"])
         if isinstance(data.get("db_reports"), list):
             DB_REPORTS[:] = [r for r in data["db_reports"] if isinstance(r, dict)]
+        if isinstance(data.get("route_points"), dict):
+            ROUTE_POINTS.update(data["route_points"])
+        if isinstance(data.get("route_progress"), dict):
+            ROUTE_PROGRESS.update(data["route_progress"])
+        if isinstance(data.get("route_qr"), dict):
+            ROUTE_QR.update(data["route_qr"])
         rows = data.get("analytics") or []
         ANALYTICS_ROWS = [r for r in rows if isinstance(r, dict) and "action" in r]
         if isinstance(data.get("daily_stats"), dict):
@@ -1458,6 +1803,14 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
         text = head + (desc_prefix + esc(description) if description else "")
 
     inline_keyboard = []
+    # Кнопка чек-инов — только если в листе RoutePoints для этого маршрута есть точки.
+    # Нет точек — кнопки нет: пустой экран хуже, чем его отсутствие.
+    if user_id and has_route_points(item):
+        pts = route_points_for(item)
+        inline_keyboard.append([InlineKeyboardButton(
+            text=f"🧭 Идти по маршруту · {len(pts)} точек",
+            callback_data=cb_trim("rt_go", route_key_of(item)),
+        )])
     if map_url:
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту маршрута", url=map_url)])
     if coords:
@@ -2443,6 +2796,69 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
     elif data.startswith("route_page_"):
         category, index = parse_cat_index(data)
         await show_route_page(call, state, category, index)
+
+    elif data.startswith("rt_back|"):
+        # вернуться к карточке маршрута: ищем его в каталоге и показываем страницу
+        key = data.split("|", 1)[1]
+        item = find_route_by_key(key)
+        if not item:
+            await call.answer("Маршрут обновился, открой заново", show_alert=True)
+            return
+        cat = str(pick(item, "Категория") or "").strip()
+        places = [r for r in get_places_from_sheet("Маршруты")
+                  if cat and cat.lower() in str(r.get("Категория", "")).lower()]
+        idx = next((i for i, r in enumerate(places) if route_key_of(r) == route_key_of(item)), 0)
+        await state.update_data(rt_places=places)
+        text, markup, photo_url = create_route_carousel(places, idx, cat or "маршруты", call.from_user.id)
+        await _send_carousel_page(call, text, markup, photo_url)
+        await call.answer()
+
+    elif data.startswith("rt_go|"):
+        key = data.split("|", 1)[1]
+        item = find_route_by_key(key)
+        if not item:
+            await call.answer("Маршрут обновился, открой заново", show_alert=True)
+            return
+        uid = call.from_user.id
+        await call.message.edit_text(
+            route_progress_text(uid, item),
+            parse_mode="HTML",
+            reply_markup=route_progress_kb(uid, item),
+        )
+        await call.answer()
+
+    elif data.startswith("rt_ci|"):
+        parts = data.split("|")
+        if len(parts) < 3:
+            await call.answer()
+            return
+        _, key, point_id = parts[0], parts[1], parts[2]
+        item = find_route_by_key(key)
+        if not item:
+            await call.answer("Маршрут обновился, открой заново", show_alert=True)
+            return
+        await state.update_data(route_checkin={"route": route_key_of(item), "point": point_id})
+        point = next((p for p in route_points_for(item) if p["point_id"] == point_id), {})
+        await call.message.answer(
+            "📍 <b>Отметиться здесь</b>\n\n"
+            f"Точка: <b>{esc(clean_field(point.get('title') or 'точка'))}</b>\n\n"
+            "Пришли геопозицию кнопкой ниже — проверю, что ты на месте "
+            f"(радиус {int(point.get('radius_m') or route_core.DEFAULT_RADIUS_M)} м).",
+            parse_mode="HTML",
+            reply_markup=ReplyKeyboardMarkup(
+                keyboard=[[KeyboardButton(text="📍 Отправить геопозицию", request_location=True)],
+                          [KeyboardButton(text="⬅️ Отмена")]],
+                resize_keyboard=True, one_time_keyboard=True,
+            ),
+        )
+        await call.answer()
+
+    elif data.startswith("rt_qr|"):
+        key = data.split("|", 1)[1]
+        await call.answer(
+            "QR-коды заработают чуть позже. Пока отмечайся геопозицией.",
+            show_alert=True,
+        )
 
     elif data.startswith("evf_"):
         mode = data.split("_", 1)[1]
@@ -3664,11 +4080,41 @@ async def cmd_start(message: types.Message):
     await message.answer(welcome_text, reply_markup=get_main_inline_kb())
 
 
+@dp.message(F.text == "⬅️ Отмена")
+async def route_checkin_cancel(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    if not data.get("route_checkin"):
+        await message.answer("Ок.", reply_markup=main_reply_keyboard)
+        return
+    await state.update_data(route_checkin=None)
+    await message.answer("Отменил. Маршрут никуда не делся.",
+                         reply_markup=main_reply_keyboard)
+
+
 @dp.message(F.location)
 async def handle_user_location(message: types.Message, state: FSMContext):
     user_lat = message.location.latitude
     user_lon = message.location.longitude
     state_data = await state.get_data()
+
+    # ── чек-ин по маршруту: человек нажал «Отметиться», бот ждёт геопозицию ──
+    pending = state_data.get("route_checkin")
+    if pending:
+        await state.update_data(route_checkin=None)
+        res = route_checkin_by_key(
+            message.from_user.id,
+            message.from_user.username or "",
+            pending.get("route", ""),
+            pending.get("point", ""),
+            user_lat, user_lon,
+        )
+        await message.answer(
+            route_checkin_reply(res, pending.get("route", "")),
+            parse_mode="HTML",
+            reply_markup=main_reply_keyboard,
+        )
+        return
+
     category = state_data.get("location_target_category", "coffee")
     sheet_cat = CAT_MAP.get(category, "Кофе")
     places = get_places_from_sheet(sheet_cat)
