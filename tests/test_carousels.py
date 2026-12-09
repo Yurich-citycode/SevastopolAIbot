@@ -1038,5 +1038,26 @@ check("бэкап: хранится 14 последних", len(files) == 14 and
 
 
 # ── Итог ─────────────────────────────────────────────────────────────────
+print("== маршруты: теги кнопок ==")
+
+_RT = [
+    "Автокольцо: Севастополь — Ласпи — Байдарские ворота — Форос",
+    "Автокольцо: Севастополь — Ласпи — Байдарские ворота — Ялта",
+    "Морская прогулка по бухтам Севастополя",
+    "Морская прогулка по бухтам Севастополя вечерняя",
+]
+bot.TABLE_CACHE["Маршруты"] = [{"Название": n, "Категория": "Пешие", "Сложность": "средний"} for n in _RT]
+
+tags = [bot.route_tag({"Название": n}) for n in _RT]
+check("теги уникальны для похожих названий", len(set(tags)) == len(_RT), tags)
+
+for n, tag in zip(_RT, tags):
+    found = bot.find_route_by_tag(tag)
+    check(f"тег ведёт ровно в свой маршрут: {n[:22]}…", bool(found) and found["Название"] == n)
+
+_kb = bot.route_progress_kb(100500, {"Название": _RT[0], "Категория": "Пешие"})
+_data = [b.callback_data for row in _kb.inline_keyboard for b in row if b.callback_data]
+check("все callback ≤ 64 байт", all(len(d.encode()) <= 64 for d in _data), _data)
+
 print(f"\nИТОГ: {PASS} прошло, {FAIL} упало")
 sys.exit(1 if FAIL else 0)

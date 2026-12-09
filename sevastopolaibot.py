@@ -362,6 +362,30 @@ def route_checkin_reply(res: dict, route_key: str) -> str:
 
 # ────────────────────── маршруты 2.0: связка с таблицей ──────────────────────
 
+def route_tag(item: dict) -> str:
+    """Короткий неизменный тег маршрута (6 hex) для кнопок.
+
+    Названия в таблице длинные — до 112 байт, а в callback влезает 64.
+    Если два маршрута начинаются одинаково («Автокольцо: Севастополь — Ласпи…»
+    и «Автокольцо: Севастополь — Байдарские…»), обрезанный ключ их не различит
+    и человек попадёт не в тот маршрут. Тег это исключает.
+    """
+    key = route_key_of(item)
+    if not key:
+        return ""
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:6]
+
+
+def find_route_by_tag(tag: str) -> dict | None:
+    """Маршрут по короткому тегу из кнопки."""
+    if not tag:
+        return None
+    for item in get_places_from_sheet("Маршруты"):
+        if route_tag(item) == tag:
+            return item
+    return None
+
+
 def route_key_of(item: dict) -> str:
     """Ключ маршрута для поиска точек.
 
@@ -543,14 +567,14 @@ def route_progress_kb(user_id: int, item: dict):
     if nxt:
         rows.append([InlineKeyboardButton(
             text="🎯 Отметиться здесь",
-            callback_data=cb_trim("rt_ci", rid, nxt["point_id"], limit=64),
+            callback_data=cb_trim(f"rt_ci|{route_tag(item)}", nxt["point_id"], limit=64),
         )])
-    rows.append([InlineKeyboardButton(text="📷 У меня QR-код", callback_data=cb_trim("rt_qr", rid))])
+    rows.append([InlineKeyboardButton(text="📷 У меня QR-код", callback_data=f"rt_qr|{route_tag(item)}")])
     map_url = clean_url(pick(item, "Ссылка на карту"))
     if map_url:
         rows.append([InlineKeyboardButton(text="🗺 Карта маршрута", url=map_url)])
     rows.append([
-        InlineKeyboardButton(text="⬅️ К маршруту", callback_data=cb_trim("rt_back", rid)),
+        InlineKeyboardButton(text="⬅️ К маршруту", callback_data=f"rt_back|{route_tag(item)}"),
         InlineKeyboardButton(text="🏠 Меню", callback_data="main_menu"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -1809,7 +1833,7 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
         pts = route_points_for(item)
         inline_keyboard.append([InlineKeyboardButton(
             text=f"🧭 Идти по маршруту · {len(pts)} точек",
-            callback_data=cb_trim("rt_go", route_key_of(item)),
+            callback_data=f"rt_go|{route_tag(item)}",
         )])
     if map_url:
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту маршрута", url=map_url)])
@@ -2799,8 +2823,7 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data.startswith("rt_back|"):
         # вернуться к карточке маршрута: ищем его в каталоге и показываем страницу
-        key = data.split("|", 1)[1]
-        item = find_route_by_key(key)
+        item = find_route_by_tag(data.split("|", 1)[1])
         if not item:
             await call.answer("Маршрут обновился, открой заново", show_alert=True)
             return
@@ -2814,8 +2837,7 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         await call.answer()
 
     elif data.startswith("rt_go|"):
-        key = data.split("|", 1)[1]
-        item = find_route_by_key(key)
+        item = find_route_by_tag(data.split("|", 1)[1])
         if not item:
             await call.answer("Маршрут обновился, открой заново", show_alert=True)
             return
@@ -2832,8 +2854,8 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         if len(parts) < 3:
             await call.answer()
             return
-        _, key, point_id = parts[0], parts[1], parts[2]
-        item = find_route_by_key(key)
+        _, tag, point_id = parts[0], parts[1], parts[2]
+        item = find_route_by_tag(tag)
         if not item:
             await call.answer("Маршрут обновился, открой заново", show_alert=True)
             return
@@ -2854,7 +2876,6 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         await call.answer()
 
     elif data.startswith("rt_qr|"):
-        key = data.split("|", 1)[1]
         await call.answer(
             "QR-коды заработают чуть позже. Пока отмечайся геопозицией.",
             show_alert=True,
