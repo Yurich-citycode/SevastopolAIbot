@@ -23,7 +23,7 @@ import openpyxl
 XLSX = "Sevastopol AI База.xlsx"
 
 # Бот читает не файл, а копию таблицы из Google Sheets — её тоже можно проверить
-SPREADSHEET_ID = "1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"
+SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
 SHEETS_URL = "https://docs.google.com/spreadsheets/d/{id}/export?format=xlsx"
 
 # Границы Севастополя с запасом: координаты вне них — почти всегда опечатка

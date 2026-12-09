@@ -63,11 +63,11 @@ SHARE_CODE_RE = re.compile(r"__r(\d+)$")
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPREADSHEET_ID = "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"
+DEFAULT_SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
 # Таблица переезжала: старый ID ещё может лежать в .env на сервере (или у Вадика
 # в Colab). Скачиваем по старому адресу — молча берём новый, чтобы база не
 # оставалась пустой.
-OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"}
+OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM", "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"}
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
@@ -692,6 +692,11 @@ def set_member(user_id: int, days: int, source: str = "paid") -> bool:
         passport["status"] = "MEMBER"
     current = passport.get("member_source")
     passport["member_source"] = source if current in (None, source) else "mixed"
+    # Без member_plan forget_user не поймёт, что человек платил, и удалит
+    # паспорт целиком вместо обезличивания — теряется след оплаты на 5 лет.
+    plan = source if source in ("basic", "founder") else "basic"
+    if not passport.get("member_plan"):
+        passport["member_plan"] = plan
     save_state()
     logger.info("Членство: %s +%s дней (source=%s) до %s", user_id, days, source, passport["member_until"])
     return True

@@ -63,11 +63,11 @@ SHARE_CODE_RE = re.compile(r"__r(\d+)$")
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPREADSHEET_ID = "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"
+DEFAULT_SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
 # Таблица переезжала: старый ID ещё может лежать в .env на сервере (или у Вадика
 # в Colab). Скачиваем по старому адресу — молча берём новый, чтобы база не
 # оставалась пустой.
-OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"}
+OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM", "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"}
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
