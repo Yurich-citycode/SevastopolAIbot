@@ -1,0 +1,505 @@
+# -*- coding: utf-8 -*-
+"""Сбор событий Севастополя, модерация в личке админа и автопостинг в канал @Sevastopol_AI."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+import urllib.parse
+from datetime import date, datetime, timedelta, timezone
+
+
+MSK_OFFSET = timedelta(hours=3)
+MSK_TZ = timezone(MSK_OFFSET)
+
+
+RU_MONTHS: dict[str, int] = {
+    "январ": 1,
+    "янв": 1,
+    "феврал": 2,
+    "фев": 2,
+    "март": 3,
+    "мар": 3,
+    "апрел": 4,
+    "апр": 4,
+    "мая": 5,
+    "май": 5,
+    "июн": 6,
+    "июл": 7,
+    "август": 8,
+    "авг": 8,
+    "сентябр": 9,
+    "сен": 9,
+    "сент": 9,
+    "октябр": 10,
+    "окт": 10,
+    "ноябр": 11,
+    "ноя": 11,
+    "декабр": 12,
+    "дек": 12,
+}
+
+RU_WEEKDAYS = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
+RU_MONTH_GEN = (
+    "",
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+)
+
+def now_msk() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None) + MSK_OFFSET
+
+
+def ensure_events_store(state_dict: dict) -> dict:
+    """Гарантирует структуру хранилища событий внутри состояния бота."""
+    hub = state_dict.setdefault("events_hub", {})
+    hub.setdefault("items", {})  # {event_id: dict}
+    hub.setdefault("seen_hashes", [])  # последние 1500 ключей дедупликации
+    hub.setdefault("channel", "@Sevastopol_AI")
+    hub.setdefault("auto_Digest_fri", True)
+    hub.setdefault("last_scan_at", None)
+    hub.setdefault("last_digest_week", None)
+    return hub
+
+
+def sweep_past_events(hub: dict, ref: datetime | None = None) -> int:
+    """Помечает прошедшие ожидающие события как expired. Возвращает, сколько вычистил."""
+    ref = ref or now_msk()
+    cleaned = 0
+    for ev in (hub.get("items") or {}).values():
+        if ev.get("status") in ("pending", "bot_only", "scheduled") and is_past_event(ev, ref):
+            ev["status"] = "expired"
+            cleaned += 1
+    return cleaned
+
+
+def make_event_id(title: str, event_date: str) -> str:
+    norm = re.sub(r"\s+", " ", (title or "").lower().strip())
+    raw = f"{event_date}|{norm[:60]}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+# ────────────────────── отсечение прошедшего и обрезка пачки ──────────────────────
+
+# Сколько дней назад ещё показываем событие (сегодняшние концерты вечером актуальны)
+PAST_EVENT_GRACE_DAYS = 0
+
+
+def _ev_date_obj(raw) -> date | None:
+    """Дата события из любого формата строки. None — если дату не разобрать."""
+    if raw is None:
+        return None
+    if isinstance(raw, (datetime,)):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    s = str(raw).strip()
+    if not s or s.lower() in ("none", "nan", "nat", ""):
+        return None
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%Y-%m-%d %H:%M", "%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s[:len(fmt) + 2].strip(), fmt).date()
+        except ValueError:
+            continue
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def is_past_event(ev: dict, ref: datetime | None = None) -> bool:
+    """Событие уже прошло? Дату не разобрать — считаем актуальным (не выкидываем вслепую)."""
+    ref = ref or now_msk()
+    d = _ev_date_obj(ev.get("date"))
+    if d is None:
+        return False
+    return d < ref.date() - timedelta(days=PAST_EVENT_GRACE_DAYS)
+
+
+def split_fresh_and_past(events: list[dict], ref: datetime | None = None) -> tuple[list[dict], list[dict]]:
+    """Делит пачку на (актуальные, прошедшие), сохраняя порядок."""
+    ref = ref or now_msk()
+    fresh, past = [], []
+    for ev in events:
+        (past if is_past_event(ev, ref) else fresh).append(ev)
+    return fresh, past
+
+
+def parse_ru_datetime(text: str, ref: datetime | None = None) -> tuple[str | None, str]:
+    """Вытаскивает дату ГГГГ-ММ-ДД и время ЧЧ:ММ из русского текста анонса."""
+    ref = ref or now_msk()
+    low = (text or "").lower().replace("ё", "е")
+
+    # Время начала ЧЧ:ММ (игнорируем длительность и годы)
+    time_str = ""
+    # Сначала срезаем даты ДД.ММ(.ГГГГ), чтобы «17.09.2026» не читалось как время 17:09
+    clean = re.sub(r"\b[0-3]?\d\.(?:0?[1-9]|1[0-2])\.(?:202\d|20\d{2})\b", " ", low)
+    m_time = re.search(r"(?:в\s+|начало[:\s]+|\|\s*|[•·]\s*|\b)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\.\d)\b", clean)
+    if m_time:
+        hh = int(m_time.group(1))
+        mm = int(m_time.group(2))
+        if 7 <= hh <= 23:
+            time_str = f"{hh:02d}:{mm:02d}"
+
+    # 0) ISO-формат ГГГГ-ММ-ДД (так удобно писать в таблице)
+    m_iso = re.search(r"\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b", low)
+    if m_iso:
+        try:
+            return date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).strftime("%Y-%m-%d"), time_str or "19:00"
+        except ValueError:
+            pass
+
+    # 1) Числовой формат ДД.ММ.ГГГГ или ДД.ММ
+    m_num = re.search(r"\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])(?:\.(202\d))?\b", low)
+    if m_num:
+        dd = int(m_num.group(1))
+        mo = int(m_num.group(2))
+        yr = int(m_num.group(3)) if m_num.group(3) else ref.year
+        try:
+            cand = date(yr, mo, dd)
+            if not m_num.group(3) and cand < ref.date() - timedelta(days=2):
+                cand = date(yr + 1, mo, dd)
+            return cand.strftime("%Y-%m-%d"), time_str or "19:00"
+        except ValueError:
+            pass
+
+    # 2) Словесный месяц: «5 декабря», «04 января 2027», «1 | 8 декабря»
+    m_word = re.search(
+        r"\b([0-3]?\d)(?:\s*[|,и-]\s*[0-3]?\d)?\s+"
+        r"(январ[яь]?|янв\.?|феврал[яь]?|фев\.?|март[а]?|мар\.?|апрел[яь]?|апр\.?|мая|май|"
+        r"июн[яь]?|июл[яь]?|август[а]?|авг\.?|сентябр[яь]?|сент?\.?|октябр[яь]?|окт\.?|"
+        r"ноябр[яь]?|нояб?\.?|декабр[яь]?|дек\.?)(?:\s+(202\d))?",
+        low,
+    )
+    if m_word:
+        dd = int(m_word.group(1))
+        m_raw = m_word.group(2).rstrip(".")
+        mo = None
+        for prefix, num in RU_MONTHS.items():
+            if m_raw.startswith(prefix):
+                mo = num
+                break
+        if mo:
+            yr = int(m_word.group(3)) if m_word.group(3) else ref.year
+            try:
+                cand = date(yr, mo, dd)
+                if not m_word.group(3) and cand < ref.date() - timedelta(days=2):
+                    cand = date(yr + 1, mo, dd)
+                return cand.strftime("%Y-%m-%d"), time_str or "19:00"
+            except ValueError:
+                pass
+
+    # 3) Относительные слова «завтра» / «сегодня» (для ручной пересылки)
+    if "послезавтра" in low:
+        return (ref.date() + timedelta(days=2)).strftime("%Y-%m-%d"), time_str or "19:00"
+    if "завтра" in low:
+        return (ref.date() + timedelta(days=1)).strftime("%Y-%m-%d"), time_str or "19:00"
+
+    return None, time_str or "19:00"
+
+
+def extract_price(text: str) -> str:
+    m = re.search(r"(?:от\s+)?(\d[\d\s]{1,5})(?:\s*[–-]\s*\d[\d\s]{1,5})?\s*(?:₽|руб\.?|р\b)", text, flags=re.I)
+    if m:
+        return re.sub(r"\s+", " ", m.group(0)).strip()
+    if "бесплатн" in (text or "").lower() or "вход свободный" in (text or "").lower():
+        return "Вход свободный"
+    return ""
+
+
+def guess_category(title: str, desc: str = "") -> str:
+    blob = f"{title} {desc}".lower()
+    if any(w in blob for w in ("спектакл", "театр", "комедия", "драма", "мюзикл", "балет", "опера", "сказка")):
+        return "Театр и сцена"
+    if any(w in blob for w in ("концерт", "джаз", "оркестр", "симфон", "скрипк", "рок", "квартирник", "музык")):
+        return "Концерты"
+    if any(w in blob for w in ("дегустац", "вин", "ужин", "гастро", "шеф")):
+        return "Гастро и вино"
+    if any(w in blob for w in ("мастер-класс", "лекци", "воркшоп", "встреч", "клуб")):
+        return "Мастер-классы и лекции"
+    if any(w in blob for w in ("экскурс", "поход", "прогулк", "херсонес")):
+        return "Экскурсии"
+    if any(w in blob for w in ("детям", "детск", "утренник", "ёлка", "елка")):
+        return "Детям"
+    return "События"
+
+
+def default_publish_at(event_date_str: str, event_time_str: str, ref: datetime | None = None) -> str:
+    """Умный слот автопоста в канал: за 1–2 дня до события в вечерний прайм-тайм (19:00 МСК) или утром в день события."""
+    ref = ref or now_msk()
+    try:
+        ev_d = datetime.strptime(event_date_str, "%Y-%m-%d").date()
+    except ValueError:
+        return (ref + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M")
+
+    days_ahead = (ev_d - ref.date()).days
+    if days_ahead >= 3:
+        pub_day = ev_d - timedelta(days=2)
+        slot = datetime.combine(pub_day, datetime.strptime("19:00", "%H:%M").time())
+    elif days_ahead >= 1:
+        pub_day = ev_d - timedelta(days=1)
+        slot = datetime.combine(pub_day, datetime.strptime("19:30", "%H:%M").time())
+    else:
+        slot = ref + timedelta(minutes=25)
+
+    if slot <= ref + timedelta(minutes=10):
+        slot = ref + timedelta(minutes=25)
+    return slot.strftime("%Y-%m-%d %H:%M")
+
+
+def parse_Event_from_forwarded(
+    text: str,
+    entities_urls: list[str] | None = None,
+    photo_file_id: str = "",
+) -> dict:
+    """Разбирает любой пересланный пост или текст от админа в готовую карточку события."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    title = lines[0] if lines else "Событие в Севастополе"
+    # Снимаем кричащие эмодзи-обёртки в заголовке
+    title = re.sub(r"^[\W_]+", "", title).strip() or (lines[0] if lines else "Событие")
+    if len(title) > 95:
+        title = title[:92].rstrip() + "…"
+
+    ev_date, ev_time = parse_ru_datetime(text)
+    if not ev_date:
+        ev_date = (now_msk().date() + timedelta(days=1)).strftime("%Y-%m-%d")
+
+    place = "Севастополь"
+    m_place = re.search(r"(?:📍|📌|где\s*[:—-])\s*([^\n]{3,80})", text or "", flags=re.I)
+    if m_place:
+        place = m_place.group(1).strip()
+
+    urls = list(entities_urls or [])
+    urls += re.findall(r"https?://[^\s<>()]+", text or "")
+    buy_url = ""
+    for u in urls:
+        u_clean = u.rstrip(".,;!)")
+        if any(dom in u_clean.lower() for dom in TICKET_DOMAINS):
+            buy_url = u_clean
+            break
+    if not buy_url and urls:
+        for u in urls:
+            u_clean = u.rstrip(".,;!)")
+            if "vk.com/afisha" not in u_clean and "max.ru/" not in u_clean:
+                buy_url = u_clean
+                break
+
+    price = extract_price(text or "")
+    body_lines = [ln for ln in lines[1:] if not ln.startswith("http")]
+    desc = "\n".join(body_lines)[:420].strip()
+    ev_id = make_event_id(title, ev_date)
+
+    return {
+        "id": ev_id,
+        "title": title,
+        "date": ev_date,
+        "time": ev_time,
+        "place": place,
+        "price": price,
+        "category": guess_category(title, desc),
+        "description": desc,
+        "photo": photo_file_id,
+        "buy_url": buy_url,
+        "source": "Ручное добавление",
+        "status": "pending",  # pending | bot_only | scheduled | posted | rejected
+        "publish_at": default_publish_at(ev_date, ev_time),
+        "posted_at": None,
+        "created_at": now_msk().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+# ────────────────────── ПАРСЕРЫ ИСТОЧНИКОВ ──────────────────────
+
+def format_human_date(date_str: str, time_str: str = "") -> str:
+    try:
+        d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        today = now_msk().date()
+        if d == today:
+            prefix = "Сегодня"
+        elif d == today + timedelta(days=1):
+            prefix = "Завтра"
+        else:
+            prefix = RU_WEEKDAYS[d.weekday()]
+        base = f"{prefix}, {d.day} {RU_MONTH_GEN[d.month]}"
+        return f"{base} · {time_str}" if time_str else base
+    except ValueError:
+        return f"{date_str} {time_str}".strip()
+
+
+def build_channel_post(ev: dict, bot_username: str = "SevastopolAiBot") -> str:
+    """Чистый журнальный пост для канала @Sevastopol_AI с реферальной меткой src_afisha."""
+    esc = html.escape
+    when = format_human_date(ev.get("date", ""), ev.get("time", ""))
+    cat = ev.get("category") or "Событие"
+    title = ev.get("title") or "Событие в Севастополе"
+    place = ev.get("place") or "Севастополь"
+    price = ev.get("price") or ""
+    desc = (ev.get("description") or "").strip()
+
+    lines = [
+        f"🎭 <b>{esc(title)}</b>",
+        "",
+        f"📅 <b>Когда:</b> {esc(when)}",
+        f"📍 <b>Где:</b> {esc(place)}",
+    ]
+    if price:
+        lines.append(f"💳 <b>Вход:</b> {esc(price)}")
+    lines.append(f"🏷 <b>Формат:</b> {esc(cat)}")
+
+    if desc:
+        short_desc = desc if len(desc) <= 450 else desc[:447].rstrip() + "…"
+        lines += ["", esc(short_desc)]
+
+    lines += [
+        "",
+        f"🧭 Все места рядом, еда до/после и городской паспорт — в гиде <a href=\"https://t.me/{bot_username}?start=src_afisha\">Sevastopol AI</a>",
+    ]
+    return "\n".join(lines)
+
+
+def build_moderation_preview(ev: dict) -> str:
+    """Карточка предпросмотра в личке владельца бота."""
+    esc = html.escape
+    when = format_human_date(ev.get("date", ""), ev.get("time", ""))
+    status_map = {
+        "pending": "⏳ Ждёт решения",
+        "scheduled": f"⏰ В очереди канала на {ev.get('publish_at', '—')} МСК",
+        "bot_only": "🤖 Опубликовано внутри бота",
+        "posted": f"✅ Вышло в канале ({ev.get('posted_at', '')})",
+        "rejected": "🗑 Скрыто",
+    }
+    st_label = status_map.get(ev.get("status", "pending"), ev.get("status", ""))
+    lines = [
+        f"📥 <b>Событие [{esc(ev.get('id', ''))}]</b> · {st_label}",
+        f"<i>Источник: {esc(ev.get('source', '—'))}</i>",
+        "",
+        f"🎭 <b>{esc(ev.get('title', ''))}</b>",
+        f"📅 {esc(when)}",
+        f"📍 {esc(ev.get('place', 'Севастополь'))}",
+    ]
+    if ev.get("price"):
+        lines.append(f"💳 {esc(ev['price'])}")
+    if ev.get("buy_url"):
+        lines.append(f"🎟 Билеты: {esc(ev['buy_url'])}")
+    if ev.get("description"):
+        d = ev["description"]
+        lines += ["", esc(d[:280] + ("…" if len(d) > 280 else ""))]
+    return "\n".join(lines)
+
+
+def get_approved_upcoming_events(hub: dict, sheet_rows: list[dict] | None = None) -> list[dict]:
+    """Объединяет одобренные события из парсера/бота и строки из Google-таблицы «События», отсекая прошедшие."""
+    today_str = now_msk().strftime("%Y-%m-%d")
+    merged: dict[str, dict] = {}
+
+    for ev_id, ev in (hub.get("items") or {}).items():
+        if ev.get("status") not in ("bot_only", "scheduled", "posted"):
+            continue
+        if str(ev.get("date", "")) < today_str:
+            continue
+        merged[ev_id] = dict(ev)
+
+    for r in sheet_rows or []:
+        name = str(r.get("Название") or "").strip()
+        raw_d = str(r.get("Дата") or "").strip()
+        if not name or not raw_d or name.lower() == "nan":
+            continue
+        ev_date, ev_time = parse_ru_datetime(raw_d)
+        if not ev_date and len(raw_d) >= 10:
+            ev_date = raw_d[:10]
+        if not ev_date or ev_date < today_str:
+            continue
+        ev_id = make_event_id(name, ev_date)
+        if ev_id in merged:
+            continue
+        merged[ev_id] = {
+            "id": ev_id,
+            "title": name,
+            "date": ev_date,
+            "time": ev_time,
+            "place": str(r.get("Место") or "Севастополь").strip(),
+            "price": "",
+            "category": str(r.get("Категория") or guess_category(name)).strip(),
+            "description": str(r.get("Описание") or "").strip(),
+            "photo": str(r.get("Ссылка на афишу") or "").strip(),
+            "buy_url": str(r.get("Купить") or "").strip(),
+            "source": "Таблица",
+            "status": "bot_only",
+        }
+
+    return sorted(merged.values(), key=lambda x: (x.get("date", "9999-99-99"), x.get("time", "99:99")))
+
+
+def build_weekend_digest(events: list[dict], bot_username: str = "SevastopolAiBot") -> tuple[str, str]:
+    """Готовит сразу 2 текста: пост-подборку для ТГ-канала @Sevastopol_AI и чистый текст без HTML для Instagram."""
+    esc = html.escape
+    top = events[:7]
+    if not top:
+        return "", ""
+
+    tg_lines = [
+        "🌊 <b>Куда сходить в Севастополе: главные события ближайших дней</b>",
+        "",
+    ]
+    ig_lines = [
+        "КУДА СХОДИТЬ В СЕВАСТОПОЛЕ — ГИД НА БЛИЖАЙШИЕ ДНИ 🌊",
+        "Сохраняй подборку и пересылай тем, с кем пойдёшь:",
+        "",
+    ]
+    nums = ["01", "02", "03", "04", "05", "06", "07"]
+    for idx, ev in enumerate(top):
+        when = format_human_date(ev.get("date", ""), ev.get("time", ""))
+        title = ev.get("title", "")
+        place = ev.get("place", "Севастополь")
+        price = f" · {ev['price']}" if ev.get("price") else ""
+        buy = ev.get("buy_url", "")
+
+        line_tg = f"<b>{nums[idx]} / {esc(title)}</b>\n📅 {esc(when)} · 📍 {esc(place)}{esc(price)}"
+        if buy and buy.startswith("http"):
+            line_tg += f"\n🎟 <a href=\"{esc(buy)}\">Билеты и подробности</a>"
+        tg_lines.append(line_tg)
+        tg_lines.append("")
+
+        ig_lines.append(f"{nums[idx]}. {title}")
+        ig_lines.append(f"📍 {when} | {place}{price}")
+        ig_lines.append("")
+
+    tg_lines.append(
+        f"🧭 Полная афиша с билетами + где поужинать рядом: <a href=\"https://t.me/{bot_username}?start=src_digest\">открыть @SevastopolAiBot</a>"
+    )
+    ig_lines.append("Билеты, карта лучших кофеен и секретных локаций рядом — в нашем Telegram-гиде @SevastopolAiBot (активная ссылка в шапке профиля).")
+    ig_lines.append("#севастополь #афишасевастополь #кудасходитьсевастополь #крым #sevastopolai #citycode")
+
+    return "\n".join(tg_lines), "\n".join(ig_lines)
+
+
+def due_scheduled_events(hub: dict, ref: datetime | None = None) -> list[dict]:
+    """Возвращает события со статусом scheduled, у которых наступило время публикации по МСК."""
+    ref = ref or now_msk()
+    now_str = ref.strftime("%Y-%m-%d %H:%M")
+    today_str = ref.strftime("%Y-%m-%d")
+    due = []
+    for ev in (hub.get("items") or {}).values():
+        if ev.get("status") != "scheduled":
+            continue
+        # Не постим случайно уже прошедшее событие
+        if str(ev.get("date", "")) < today_str:
+            ev["status"] = "expired"
+            continue
+        pub_at = str(ev.get("publish_at") or "")
+        if pub_at and pub_at <= now_str:
+            due.append(ev)
+    return sorted(due, key=lambda x: x.get("publish_at", ""))

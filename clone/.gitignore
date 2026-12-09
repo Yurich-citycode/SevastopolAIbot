@@ -1,0 +1,5 @@
+.env
+bot_state_clone.json
+backups_clone/
+__pycache__/
+*.pyc
