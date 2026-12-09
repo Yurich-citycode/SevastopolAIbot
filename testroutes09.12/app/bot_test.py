@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -36,7 +37,9 @@ logger = logging.getLogger("routes-test")
 TG_TOKEN = os.environ.get("TG_TOKEN_TEST", "")
 ADMIN_IDS = {int(x) for x in os.environ.get("ADMIN_IDS", "").replace(" ", "").split(",") if x.strip()}
 BOT_USERNAME = os.environ.get("BOT_USERNAME_TEST", "SevastopolAiBot")
-DB_PATH = os.environ.get("TEST_DB", "test_db.json")
+# Тот же абсолютный путь, что в storage: база лежит в папке проекта
+_DEFAULT_DB = str(Path(__file__).resolve().parents[1] / "test_db.json")
+DB_PATH = os.environ.get("TEST_DB") or _DEFAULT_DB
 
 bot: Bot | None = None
 dp = Dispatcher(storage=MemoryStorage())
@@ -411,9 +414,29 @@ async def main():
               "  export TG_TOKEN_TEST=123:ABC\n  export ADMIN_IDS=6106999216\n"
               "  python app/bot_test.py", flush=True)
         raise SystemExit(2)
+    if not re.fullmatch(r"\d{8,12}:[A-Za-z0-9_-]{35}", TG_TOKEN):
+        print("❌ TG_TOKEN_TEST не похож на настоящий токен.\n"
+              "   Ожидается вид 1234567890:AAH... (10 цифр, двоеточие, 35 символов).\n"
+              "   Похоже, в ячейке остался текст-заглушка.", flush=True)
+        raise SystemExit(2)
     bot = Bot(token=TG_TOKEN)
     me = await bot.get_me()
     logger.info("Запущен тестовый бот @%s (id %s)", me.username, me.id)
+
+    # Защита от путаницы с основным ботом: сверяем имя, если оно задано.
+    # Основной бот — SevastopolAIBot. Тестовый должен называться иначе.
+    expected = os.environ.get("BOT_USERNAME_TEST", "").strip().lstrip("@")
+    if expected and expected.lower() != "your_test_bot" and me.username.lower() != expected.lower():
+        print(f"❌ Токен принадлежит @{me.username}, а ожидался @{expected}.\n"
+              f"   Похоже, вставлен токен другого бота. Остановился, чтобы не мешать основному.",
+              flush=True)
+        await bot.session.close()
+        raise SystemExit(3)
+    if me.username.lower() == "sevastopolaibot":
+        print("⚠️  ВНИМАНИЕ: это токен ОСНОВНОГО бота! Остановился.\n"
+              "   Возьми токен тестового бота у @BotFather.", flush=True)
+        await bot.session.close()
+        raise SystemExit(4)
     if not ADMIN_IDS:
         logger.warning("ADMIN_IDS не задан — модерация и /mod отключены")
     await bot.delete_webhook(drop_pending_updates=True)

@@ -14,7 +14,10 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-DB_PATH = Path(os.environ.get("TEST_DB", "test_db.json"))
+# База всегда рядом с папкой проекта, а не «где запустили».
+# Иначе из Colab или cron файл уедет в случайную директорию.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = Path(os.environ.get("TEST_DB") or (PROJECT_ROOT / "test_db.json")).resolve()
 
 
 def now_iso() -> str:
