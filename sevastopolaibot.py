@@ -47,6 +47,20 @@ import events_hub
 BASE_DIR = Path(__file__).resolve().parent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+CAPTION_LIMIT = 1024
+TEXT_LIMIT = 4096
+BOT_USERNAME = "SevastopolAiBot"  # уточняется при старте из getMe
+BOT_SIGNATURE = f"\n\nБольше мест и афиш Севастополя:\nhttps://t.me/{BOT_USERNAME}"
+VK_KEYS = ("Вконтакте", "Bконтакте")
+PLACE_LINK_KINDS = {
+    "f": ("food", "🍽 Где поесть"),
+    "l": ("loc", "📍 Локации"),
+    "r": ("rt", "🗺 Маршруты"),
+}
+# Ссылка на карточку: /start p_f_kofe-v-oknah (f — еда, l — локация, r — маршрут)
+PLACE_LINK_RE = re.compile(r"^p_([flr])_(.+?)(?:__r(\d+))?$")
+SHARE_CODE_RE = re.compile(r"__r(\d+)$")
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_SPREADSHEET_ID = "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"
@@ -1194,44 +1208,45 @@ _FIELD_EMOJI_RE = re.compile(
 
 
 def clean_field(value, *, multiline: bool = False) -> str:
-    """Убирает эмодзи и лишние пробелы из ячейки.
+    """Убирает эмодзи и лишние пробелы из ячейки таблицы.
 
-    multiline=True — сохраняет переводы строк (график работы, описания).
+    multiline=True — сохраняет переводы строк (для описаний и графиков),
+    иначе всё схлопывается в одну строку.
     """
     text = str(value or "")
     if text.strip().lower() in ("nan", "none", "nat"):
         return ""
-    text = _FIELD_EMOJI_RE.sub(" ", text).replace("\u00a0", " ")
+    text = _FIELD_EMOJI_RE.sub(" ", text)
+    text = text.replace("\u00a0", " ")
     if multiline:
         lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.split("\n")]
-        return "\n".join(ln for ln in lines if ln).strip()
+        lines = [ln for ln in lines if ln]
+        return "\n".join(lines).strip()
     return re.sub(r"\s+", " ", text).strip()
 
 
 def clean_bullets(value) -> str:
-    """Описание списком: снимает маркеры-галочки, делает аккуратные «•»."""
+    """Описание списком: убирает маркеры-галочки и аккуратно перечисляет.
+
+    «✔️Кофе... \n✔️ Уникальные...» → «• Кофе...\n• Уникальные...»
+    """
     text = str(value or "")
     if text.strip().lower() in ("nan", "none", "nat"):
         return ""
     lines = []
     for raw in text.replace("\u00a0", " ").split("\n"):
-        ln = re.sub(r"^[\s\u2705\u2714\u2611\u2713\u2022\-–—*·.\uFE0F]+", "", raw)
-        ln = re.sub(r"^[\s\uFE0F]+", "", ln)  # хвост от снятой галочки
+        # Снимаем только маркеры-галочки в начале строки: стрелки «→» и тире
+        # внутри текста — часть смысла, их трогать нельзя.
+        ln = re.sub(r"^[\s\u2705\u2714\u2611\u2713\u270E\u2022\-–—*·.✓✔️\uFE0F]+", "", raw)
         ln = re.sub(r"\s+", " ", ln).strip()
         if ln:
             lines.append(ln)
     if not lines:
         return ""
+    # один пункт — просто текст, несколько — маркированный список
     if len(lines) == 1:
         return lines[0]
     return "\n".join(f"• {ln}" for ln in lines)
-
-
-WORK_TIME_KEYS = ("Время работы", "Bремя работы")
-VK_KEYS = ("Вконтакте", "Bконтакте")
-
-CAPTION_LIMIT = 1024
-TEXT_LIMIT = 4096
 
 
 def fit_caption(head: str, description: str, desc_prefix: str) -> str:
@@ -1308,17 +1323,208 @@ def share_card_text(kind: str, item: dict, user_id: int) -> str:
     return body
 
 
+# Ключ «Время работы» иногда пишут с латинской B вместо В — ловим оба
+WORK_TIME_KEYS = ("Время работы", "Bремя работы")
+
+
+def place_deeplink(kind: str, name: str, ref_id: int | None = None) -> str:
+    """Ссылка, которая открывает бота и сразу нужную карточку.
+
+    kind: `f` — еда, `l` — локация, `r` — маршрут.
+    ref_id: если человек делится, в ссылку добавляется его номер —
+    друг заходит по ней и приносит ему реферальный бонус.
+
+    t.me/SevastopolAiBot?start=p_f_kofe-v-oknah__r123
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")[:44]
+    slug = slug or "mesto"
+    payload = f"p_{kind}_{slug}"
+    if ref_id:
+        payload += f"__r{int(ref_id)}"
+    return f"https://t.me/{BOT_USERNAME}?start={payload}"
+
+
+SHARE_CODE_RE = re.compile(r"__r(\d+)$")
+
+
+
+
+def find_by_deeplink(slug: str, kind: str, address: str = "") -> dict | None:
+    """Ищет карточку по коду из ссылки.
+
+    У сети бывает несколько точек с одним названием («Кофе в Окнах» — 8 адресов),
+    поэтому при совпадении названия уточняем по адресу, если он есть.
+    """
+    sheet = {"f": None, "l": "Локации", "r": "Маршруты"}[kind]
+    rows = list(TABLE_CACHE.get("Где поесть", [])) if kind == "f" else list(TABLE_CACHE.get(sheet, []))
+    if not rows:
+        return None
+    key = slug.strip("-").lower()
+    exact = [r for r in rows if _slug_of_name(pick(r, "Название")) == key]
+    if exact:
+        if address:
+            want = _norm_name(address)
+            same = [r for r in exact if _norm_name(pick(r, "Адрес")) == want]
+            if same:
+                return same[0]
+        return exact[0]
+    starts = [r for r in rows if _slug_of_name(pick(r, "Название")).startswith(key)]
+    if starts:
+        return starts[0]
+    partial = [r for r in rows if key and key in _slug_of_name(pick(r, "Название"))]
+    return partial[0] if partial else None
+PRIVACY_URL = env_str("PRIVACY_URL", "https://yurich-citycode.github.io/YuRichHUB/privacy.html")
+PD_NOTICE_TEXT = (
+    "🔒 Бот хранит твой Telegram ID, имя и действия в боте — для паспорта, XP и City Code. "
+    "Не передаём третьим лицам. Удалить данные — напиши в «💬 Связь». "
+    f"Политика: {PRIVACY_URL}"
+)
+
+
+
+
+async def _open_place_from_link(message: types.Message, kind: str, slug: str) -> bool:
+    """Открывает карточку из ссылки /start p_f_<название>. True — если показал."""
+    entry = PLACE_LINK_KINDS.get(kind)
+    if not entry:
+        return False
+    card_kind, menu_label = entry
+    row = find_by_deeplink(slug, kind)
+    if not row:
+        await message.answer(
+            f"Не нашёл это место в базе 😔 Возможно, оно переименовано.\n\n"
+            f"Смотри {menu_label} — там всё актуальное."
+        )
+        return False
+    name = pick(row, "Название", default="Место")
+    if kind == "f":
+        category = str(row.get("Категория", "")).strip()
+        cat_key = next((k for k, v in CAT_MAP.items() if v == category), "coffee")
+        places = [r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_carousel_card(places, idx, cat_key, message.from_user.id)
+    elif kind == "l":
+        category = str(row.get("Категория", "")).strip()
+        places = [r for r in get_places_from_sheet("Локации") if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_location_carousel(places, idx, category, message.from_user.id)
+    else:
+        category = str(row.get("Категория", "")).strip()
+        places = [r for r in get_places_from_sheet("Маршруты") if str(r.get("Категория", "")).strip() == category]
+        idx = next((i for i, r in enumerate(places) if pick(r, "Название") == name), 0)
+        text, markup, photo = create_route_carousel(places, idx, category, message.from_user.id)
+    await send_message_card(message, text, markup, photo, reply_keyboard=main_reply_keyboard)
+    return True
+
+
+
+
+def _norm_name(value: str) -> str:
+    """Сравнение названий: без регистра, ё→е, без кавычек и лишних знаков."""
+    s = str(value or "").lower().replace("ё", "е")
+    s = re.sub(r"[«»\"'`]", "", s)
+    s = re.sub(r"[^a-zа-я0-9]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+
+
+def _slug_of(name: str) -> str:
+    return re.sub(r"[^a-zа-я0-9]+", "-", str(name).lower().replace("ё", "е")).strip("-")
+
+
+
+
+def _slug_of_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", translit(name)).strip("-")
+
+
+
+
+def translit(text: str) -> str:
+    out = []
+    for ch in str(text).lower():
+        out.append(_TRANSLIT.get(ch, ch))
+    return "".join(out)
+
+
+
+
+def _copy_link_button(link: str | None = None) -> InlineKeyboardButton | None:
+    """«Скопировать ссылку» — прямая ссылка на конкретную карточку в боте.
+
+    У ботов в личке нет ссылок вида t.me/bot/12345, поэтому ссылка ведёт
+    через deep link: /start p_<код>. Открывает бота и сразу ту же карточку.
+    """
+    if not link:
+        return None
+    return InlineKeyboardButton(text="🔗 Скопировать ссылку", copy_text={"text": link})
+
+
+# Эмодзи и мусор, которые люди ставят прямо в ячейки таблицы.
+# Бот рисует свои иконки, поэтому чужие надо убрать — иначе «📍 📍 Адрес».
+_FIELD_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2460-\u24FF"
+    "\u2500-\u27BF\u2900-\u297F\u2B00-\u2BFF\u3030\u303D\u3297\u3299"
+    "\uFE0F\u20E3\u2122\u2139]+"
+)
+
+
+
+
+def share_event_text(ev: dict, ref_id: int | None = None) -> str:
+    """Текст карточки события для пересылки — чисто и с реф-ссылкой."""
+    title = clean_field(ev.get("title") or pick(ev, "Название") or "Событие")
+    when = clean_field(events_hub.format_human_date(
+        str(ev.get("date") or pick(ev, "Дата") or "")[:10],
+        ev.get("time") or pick(ev, "Время") or "",
+    ))
+    place = clean_field(ev.get("place") or pick(ev, "Место"))
+    if place.lower() in ("севастополь", "nan", "none"):
+        place = ""
+    price = clean_field(ev.get("price"))
+    desc = clean_bullets(ev.get("description") or pick(ev, "Описание"))
+
+    blocks = []
+    if when or place:
+        blocks.append(" · ".join(x for x in (when, place) if x))
+    if price:
+        blocks.append(f"🎟 {price}")
+    if desc:
+        blocks.append(f"💬 {desc}")
+    if ev.get("buy_url"):
+        blocks.append(f"🎟 Билеты: {clean_url(ev['buy_url'])}")
+
+    link = f"https://t.me/{BOT_USERNAME}?start=ref_{int(ref_id)}" if ref_id else f"https://t.me/{BOT_USERNAME}"
+    body = f"🎭 {title}"
+    if blocks:
+        body += "\n\n" + "\n\n".join(blocks)
+    body += f"\n\nСмотреть в боте → {link}"
+    return body
+
+
+
+
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
 def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if not places or index < 0 or index >= len(places):
         return "Заведение не найдено", None, None
     item = places[index]
     total = len(places)
-    # Чистим эмодзи и мусор из ячеек таблицы: бот рисует свои иконки
-    name = clean_field(pick(item, "Название", default="Без названия"))
+    name = pick(item, "Название", default="Без названия")
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
+    # Чистим ячейки от чужих эмодзи — свои иконки бот рисует сам
     description = clean_bullets(pick(item, "Описание"))
-    address = clean_field(pick(item, "Адрес"), ) or "Адрес не указан"
+    address = clean_field(pick(item, "Адрес")) or "Адрес не указан"
     district = clean_field(pick(item, "Район"))
     coords = pick(item, "Координаты")
     phone = clean_field(pick(item, "Телефон"))
@@ -1333,18 +1539,19 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
             distance_block = f"\n📍 <b>Расстояние до вас:</b> ~{dist / 1000:.1f} км"
 
     address_text = f"{address} ({district})" if district else address
+    # Карточка: заголовок, пустая строка, потом блоки по одной строке на факт
     if coords:
-        address_block = f"📍 <b>Адрес:</b> {esc(address_text)} — <a href='{yandex_maps_url(coords)}'>🗺 Показать на карте</a>{distance_block}"
+        address_line = f"📍 {esc(address_text)}\n🗺 <a href='{yandex_maps_url(coords)}'>Показать на карте</a>"
     else:
-        address_block = f"📍 <b>Адрес:</b> {esc(address_text)}{distance_block}"
+        address_line = f"📍 {esc(address_text)}"
 
-    head = f"<b>{esc(name)}</b>\n\n{address_block}\n\n"
+    head = f"<b>{esc(name)}</b>\n\n{address_line}{distance_block}\n"
     if work_time:
-        head += f"🕒 <b>Время работы:</b> {esc(work_time)}\n\n"
+        head += f"\n🕒 {esc(work_time)}\n"
     if phone:
-        head += f"📞 <b>Телефон:</b> {esc(phone)}\n\n"
+        head += f"\n📞 {esc(phone)}\n"
 
-    desc_prefix = "💬 <b>О заведении:</b>\n"
+    desc_prefix = "💬 О заведении:\n"
     if photo_url:
         text = fit_caption(head, description, desc_prefix)
     else:
@@ -1366,7 +1573,7 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
     if social_row:
         inline_keyboard.append(social_row)
 
-    inline_keyboard.append([_share_button("f", item)])
+    _deep = place_deeplink("f", name, ref_id=user_id)
 
     prev_index = (index - 1) % total
     next_index = (index + 1) % total
@@ -1383,6 +1590,10 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
         text="🚫 Этого больше нет",
         callback_data=check_callback_data(f"report_place|{_report_name}"),
     )])
+    inline_keyboard.append([_share_button("f", item)])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     if category_key == "nearfood":
         inline_keyboard.append([InlineKeyboardButton(text="🔙 Назад", callback_data="nearfood_back")])
     else:
@@ -1396,11 +1607,11 @@ def create_location_carousel(places, index: int, category_key: str, user_id=None
         return "Локация не найдена", None, None
     item = places[index]
     total = len(places)
-    name = clean_field(pick(item, "Название", default="Без названия"))
+    name = pick(item, "Название", default="Без названия")
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = clean_bullets(pick(item, "Описание"))
-    orientir = clean_field(pick(item, "Ориентир")) or "Не указан"
+    description = pick(item, "Описание")
+    orientir = pick(item, "Ориентир", default="Не указан")
     coords = pick(item, "Координаты")
 
     head = f"📍 <b>{esc(name)}</b>\n\n🗺 <b>Ориентир:</b> {esc(orientir)}\n\n"
@@ -1415,6 +1626,7 @@ def create_location_carousel(places, index: int, category_key: str, user_id=None
         inline_keyboard.append([InlineKeyboardButton(text="🗺 Открыть карту", url=yandex_maps_url(coords))])
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_loc_{category_key}_{index}")])
 
+    _deep = place_deeplink("l", name, ref_id=user_id)
     inline_keyboard.append([_share_button("l", item)])
 
     prev_index = (index - 1) % total
@@ -1427,6 +1639,9 @@ def create_location_carousel(places, index: int, category_key: str, user_id=None
         ]
     )
     inline_keyboard.append([InlineKeyboardButton(text="🎲 Случайная локация", callback_data=f"rnd_loc_{category_key}")])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     inline_keyboard.append([InlineKeyboardButton(text="🔙 К категориям локаций", callback_data="loc_menu")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
@@ -1437,12 +1652,12 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
         return "Маршрут не найден", None, None
     item = places[index]
     total = len(places)
-    name = clean_field(pick(item, "Название", default="Без названия"))
+    name = pick(item, "Название", default="Без названия")
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = clean_bullets(pick(item, "Описание"))
-    duration = clean_field(pick(item, "Длина/Время")) or "Не указано"
-    difficulty = clean_field(pick(item, "Сложность")) or "Не указана"
+    description = pick(item, "Описание")
+    duration = pick(item, "Длина/Время", default="Не указано")
+    difficulty = pick(item, "Сложность", default="Не указана")
     map_url = clean_url(pick(item, "Ссылка на карту"))
     coords = pick(item, "Координаты")
 
@@ -1459,6 +1674,7 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
     if coords:
         inline_keyboard.append([InlineKeyboardButton(text="🍔 Съестное рядом", callback_data=f"foodnear_rt_{category_key}_{index}")])
 
+    _deep = place_deeplink("r", name, ref_id=user_id)
     inline_keyboard.append([_share_button("r", item)])
 
     prev_index = (index - 1) % total
@@ -1471,6 +1687,9 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
         ]
     )
     inline_keyboard.append([InlineKeyboardButton(text="🎲 Случайный маршрут", callback_data=f"rnd_rt_{category_key}")])
+    _link_btn = _copy_link_button(_deep)
+    if _link_btn:
+        inline_keyboard.append([_link_btn])
     inline_keyboard.append([InlineKeyboardButton(text="🔙 К категориям маршрутов", callback_data="routes_menu")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=inline_keyboard), photo_url
@@ -1620,35 +1839,54 @@ def build_events_message(events):
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def create_event_carousel(events: list[dict], index: int):
+def _event_source_label(ev: dict) -> str:
+    """Короткое имя источника, чтобы было видно, откуда пришло событие."""
+    src = str(ev.get("source") or "").strip()
+    if not src:
+        return ""
+    if src.startswith(("http://", "https://")):
+        m = re.search(r"t\.me/s?/([A-Za-z0-9_]+)", src)
+        if m:
+            return "@" + m.group(1)
+        host = urllib.parse.urlparse(src).netloc
+        return host[4:] if host.startswith("www.") else host
+    return src
+
+
+
+def create_event_carousel(events: list[dict], index: int, show_source: bool = False, user_id=None):
     """Интерактивная карточка события с афишей/фото, временем, ценой и прямой кнопкой покупки билетов."""
     total = len(events)
     ev = events[index % total]
-    title = clean_field(ev.get("title") or pick(ev, "Название", default="Событие в Севастополе"))
-    ev_date = clean_field(ev.get("date") or pick(ev, "Дата"))
-    ev_time = clean_field(ev.get("time")) or ""
-    place = clean_field(ev.get("place") or pick(ev, "Место", default="Севастополь"))
-    price = clean_field(ev.get("price"))
-    cat = clean_field(ev.get("category") or pick(ev, "Категория", default="Афиша"))
+    title = ev.get("title") or pick(ev, "Название", default="Событие в Севастополе")
+    ev_date = ev.get("date") or pick(ev, "Дата")
+    ev_time = ev.get("time") or ""
+    place = ev.get("place") or pick(ev, "Место", default="Севастополь")
+    price = ev.get("price") or ""
+    cat = ev.get("category") or pick(ev, "Категория", default="Афиша")
     desc = clean_bullets(ev.get("description") or pick(ev, "Описание"))
     photo = ev.get("photo") or clean_url(pick(ev, "Ссылка на афишу"))
     buy_url = clean_url(ev.get("buy_url") or pick(ev, "Купить"))
 
     when_human = events_hub.format_human_date(str(ev_date)[:10], ev_time)
     # Лаконичная шапка: название, потом одна строка «когда · где», потом цена
-    meta = when_human
-    if place and str(place).strip().lower() not in ("севастополь", ""):
-        meta += f" · {place}"
-    head_lines = [f"<b>{esc(title)}</b>", "", f"{esc(meta)}"]
+    meta = clean_field(when_human)
+    place_clean = clean_field(place)
+    if place_clean and place_clean.lower() not in ("севастополь", ""):
+        meta += f" · {place_clean}"
+    head_lines = [f"<b>{esc(title)}</b>", "", f"🕐 {esc(meta)}"]
     if price:
-        head_lines.append(f"{esc(price)}")
+        head_lines.append(f"🎟 {esc(price)}")
     head = "\n".join(head_lines) + "\n\n"
 
-    desc_prefix = "📝 <b>О событии:</b>\n"
+    desc_prefix = "📝 О событии:\n"
+    # Источник — служебная информация, её видит только админ.
+    src_label = _event_source_label(ev) if show_source else ""
+    src_block = f"\n\n<i>Источник: {esc(src_label)}</i>" if src_label else ""
     if photo:
-        text = fit_caption(head, desc, desc_prefix)
+        text = fit_caption(head, desc, desc_prefix) + src_block
     else:
-        text = head + (desc_prefix + esc(desc) if desc else "")
+        text = head + (desc_prefix + esc(desc) if desc else "") + src_block
 
     # Кнопки: только то, что реально нужно. Билеты — одна строка. Листание — одна строка.
     rows = []
@@ -1665,7 +1903,9 @@ def create_event_carousel(events: list[dict], index: int):
             for cb, label in nav
         ])
 
+    # Та же карточка, что видит человек: дата, место, цена, описание
     rows.append([_share_button("e", ev)])
+
     rows.append([
         InlineKeyboardButton(text="Списком", callback_data="ev_list_all"),
         InlineKeyboardButton(text="🏠 Меню", callback_data="main_menu"),
