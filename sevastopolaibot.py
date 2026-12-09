@@ -42,6 +42,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 DEFAULT_SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
+# Если в .env остался старый ID (у Вадика в нём прописан прежний) — молча
+# переключаемся на актуальную таблицу, чтобы база не оставалась пустой.
+OLD_SPREADSHEET_IDS = {"1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM", "1bVwYo6LzUhQlbxHPV2SMxdyVLFEPXySh"}
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
@@ -75,6 +78,9 @@ load_env()
 
 TG_TOKEN = env_str("TG_TOKEN") or env_str("BOT_TOKEN")
 SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
+if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+    logger.info("SPREADSHEET_ID в .env устарел — читаю %s", DEFAULT_SPREADSHEET_ID)
+    SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
 ADMIN_ID = env_int("ADMIN_ID")
 NEWS_CHANNEL_URL = env_str("NEWS_CHANNEL_URL", DEFAULT_NEWS_CHANNEL_URL)
 if not NEWS_CHANNEL_URL.startswith(("http://", "https://")):
