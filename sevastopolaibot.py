@@ -41,7 +41,7 @@ BASE_DIR = Path(__file__).resolve().parent
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
-DEFAULT_SPREADSHEET_ID = "1Pg6js5B9VvZ00c-VPW_QNK9cvY12hRgM"
+DEFAULT_SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
 DEFAULT_NEWS_CHANNEL_URL = "https://t.me/Sevastopol_AI"
 DEFAULT_SUGGEST_FORM_URL = "https://yurich-citycode.github.io/YuRichHUB/suggest.html"
 
@@ -151,9 +151,17 @@ async def _open_excel():
         content = await loop.run_in_executor(None, _download_xlsx, url)
         return await loop.run_in_executor(None, pd.ExcelFile, io.BytesIO(content))
     except Exception as e:
+        # Самая частая причина: таблица не открыта «по ссылке на чтение».
+        # Пишем это жирно в лог — иначе бот молча отдаёт старьё из локальной копии
+        # и никто не понимает, почему правки в таблице «не доходят».
+        logger.error(
+            "❌ ТАБЛИЦА НЕ ПРОЧИТАНА (%s). Проверь, что доступ открыт "
+            "«Все, у кого есть ссылка → Читатель»: https://docs.google.com/spreadsheets/d/%s/edit",
+            e, SPREADSHEET_ID,
+        )
         if not LOCAL_XLSX.exists():
             raise
-        logger.warning("Google Sheets недоступен (%s) — беру локальную копию %s", e, LOCAL_XLSX.name)
+        logger.warning("Беру локальную копию %s — она может быть старее таблицы", LOCAL_XLSX.name)
         return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
 
 
@@ -966,6 +974,58 @@ def esc(value) -> str:
     return html.escape(str(value), quote=False)
 
 
+# Диапазоны эмодзи и служебных символов, которые люди ставят в ячейки.
+# Пробелы, среднее тире (–) и дефис НЕ входят — иначе съест график работы.
+_FIELD_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u2460-\u24FF"
+    "\u2500-\u27BF\u2900-\u297F\u2B00-\u2BFF\u3030\u303D\u3297\u3299"
+    "\uFE0F\u20E3\u2122\u2139]+"
+)
+
+
+def clean_field(value, *, multiline: bool = False) -> str:
+    """Убирает эмодзи и лишние пробелы из ячейки таблицы.
+
+    Свою иконку бот рисует сам, а в таблице люди часто ставят её же —
+    получается «🕒 Время работы: 🕒 Пн–Пт…». Плюс неразрывные пробелы
+    и двойные пробелы после чистки.
+
+    multiline=True — сохраняет переводы строк (графики работы, описания),
+    иначе всё схлопывается в одну строку.
+    """
+    text = str(value or "")
+    if text.strip().lower() in ("nan", "none", "nat"):
+        return ""
+    text = _FIELD_EMOJI_RE.sub(" ", text)
+    text = text.replace("\u00a0", " ")
+    if multiline:
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.split("\n")]
+        lines = [ln for ln in lines if ln]
+        return "\n".join(lines).strip()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def clean_bullets(value) -> str:
+    """Описание списком: снимает маркеры-галочки и перечисляет через «•».
+
+    «✔️Кофе... \n✔️ Уникальные...» → «• Кофе...\n• Уникальные...»
+    """
+    text = str(value or "")
+    if text.strip().lower() in ("nan", "none", "nat"):
+        return ""
+    lines = []
+    for raw in text.replace("\u00a0", " ").split("\n"):
+        # Снимаем только маркеры-галочки в начале строки: стрелки «→» и тире
+        # внутри текста — часть смысла, их трогать нельзя.
+        ln = re.sub(r"^[\s\u2705\u2714\u2611\u2713\u270E\u2022\-–—*·.\uFE0F]+", "", raw)
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if ln:
+            lines.append(ln)
+    if not lines:
+        return ""
+    return "\n".join("• " + ln for ln in lines)
+
+
 def strip_html(text) -> str:
     return re.sub(r"<[^>]+>", "", str(text))
 
@@ -1062,15 +1122,15 @@ def create_carousel_card(places, index: int, category_key: str):
         return "Заведение не найдено", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    address = pick(item, "Адрес", default="Адрес не указан")
-    district = pick(item, "Район")
+    description = clean_bullets(pick(item, "Описание"))
+    address = clean_field(pick(item, "Адрес")) or "Адрес не указан"
+    district = clean_field(pick(item, "Район"))
     coords = pick(item, "Координаты")
-    phone = pick(item, "Телефон")
-    work_time = pick(item, *WORK_TIME_KEYS)
+    phone = clean_field(pick(item, "Телефон"))
+    work_time = clean_field(pick(item, *WORK_TIME_KEYS), multiline=True)
 
     distance_block = ""
     if "distance" in item:
@@ -1147,11 +1207,11 @@ def create_location_carousel(places, index: int, category_key: str):
         return "Локация не найдена", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    orientir = pick(item, "Ориентир", default="Не указан")
+    description = clean_bullets(pick(item, "Описание"))
+    orientir = clean_field(pick(item, "Ориентир")) or "Не указан"
     coords = pick(item, "Координаты")
 
     head = f"📍 <b>{esc(name)}</b>\n\n🗺 <b>Ориентир:</b> {esc(orientir)}\n\n"
@@ -1191,12 +1251,12 @@ def create_route_carousel(places, index: int, category_key: str):
         return "Маршрут не найден", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    duration = pick(item, "Длина/Время", default="Не указано")
-    difficulty = pick(item, "Сложность", default="Не указана")
+    description = clean_bullets(pick(item, "Описание"))
+    duration = clean_field(pick(item, "Длина/Время")) or "Не указано"
+    difficulty = clean_field(pick(item, "Сложность")) or "Не указана"
     map_url = clean_url(pick(item, "Ссылка на карту"))
     coords = pick(item, "Координаты")
 
