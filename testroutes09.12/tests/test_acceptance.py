@@ -79,7 +79,8 @@ def main() -> int:
     res = core.checkin_gps(100, "tester", "R0001", "R0001_P01",
                            p["lat"] + 0.0002, p["lon"] + 0.0002)  # ~27 м
     check("inside: check-in принят", res["ok"] is True, res.get("reason", ""))
-    check("inside: XP начислен", res["xp"] == routes20.XP_POINT, str(res["xp"]))
+    exp_point = routes20.xp_for_point({"difficulty": ""}, 2)
+    check("inside: XP начислен", res["xp"] == exp_point, f'{res["xp"]} vs {exp_point}')
     check("inside: расстояние посчитано", res["distance_m"] < 100, str(res["distance_m"]))
 
     # ── 4. GPS вне радиуса ──
@@ -172,6 +173,46 @@ def main() -> int:
     check("сбой сохранения не маскируется", crashed)
     check("сбой сохранения: XP в журнале нет",
           sum(1 for e in broken.data["xp_log"] if e["user_id"] == 500) == 0)
+
+    # ── 11. XP пропорционально вкладу ──
+    check("XP: лёгкий маршрут = база",
+          routes20.xp_for_point({"difficulty": "лёгкий"}, 5) == routes20.XP_POINT_BASE)
+    check("XP: сложный маршрут дороже лёгкого",
+          routes20.xp_for_point({"difficulty": "сложный"}, 5)
+          > routes20.xp_for_point({"difficulty": "лёгкий"}, 5))
+    check("XP: длинный маршрут даёт больше за точку",
+          routes20.xp_for_point({"difficulty": ""}, 15)
+          > routes20.xp_for_point({"difficulty": ""}, 5))
+    check("XP: за фото после одобрения > 0",
+          routes20.xp_for_contribution("photo") > 0)
+    check("XP: за правку больше, чем за заметку",
+          routes20.xp_for_contribution("correction") > routes20.xp_for_contribution("note"))
+    check("XP: неизвестный тип = 0", routes20.xp_for_contribution("hack") == 0)
+
+    # ── 12. Одобрение даёт XP автору ──
+    store4, core4 = fresh()
+    seed(store4)
+    c3 = core4.submit_contribution(700, "author", "R0001", "R0001_P01",
+                                   "photo", "вид", "FILE")
+    before = store4.user_xp(700)
+    res_ap = core4.approve_contribution(c3["contribution_id"], 900)
+    check("одобрение: XP начислен автору", store4.user_xp(700) > before,
+          f"{before} → {store4.user_xp(700)}")
+    check("одобрение: сумма совпадает с моделью",
+          res_ap["xp"] == routes20.xp_for_contribution("photo"), str(res_ap["xp"]))
+    check("повторное одобрение XP не даёт",
+          core4.approve_contribution(c3["contribution_id"], 900)["ok"] is False)
+
+    # ── 13. Дневной кап ──
+    store5, core5 = fresh()
+    seed(store5)
+    granted = 0
+    for i in range(60):
+        granted += store5.grant_xp(800, "R0001", None, "TEST", 20,
+                                   routes20.DAILY_XP_CAP)
+    check("кап: больше дневного лимита не начислить",
+          granted <= routes20.DAILY_XP_CAP, f"начислено {granted}")
+    check("кап: ровно по лимиту", granted == routes20.DAILY_XP_CAP, str(granted))
 
     # ── Итог ──
     print()

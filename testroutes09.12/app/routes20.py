@@ -35,16 +35,52 @@ def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 # ────────────────────── XP ──────────────────────
+# Награда пропорциональна вкладу: чем сложнее маршрут и чем больше человек
+# принёс пользы, тем больше XP. Награда за «просто прошёл точку» — базовая,
+# награда за контент — отдельная и только после одобрения.
 
 XP_START_ROUTE = 5        # начал маршрут
-XP_POINT = 20             # подтверждённая точка
+XP_POINT_BASE = 20        # подтверждённая точка (до коэффициентов)
+XP_POINT_PER_EXTRA = 2    # +2 XP за каждую точку сверх 10 в маршруте
 XP_ROUTE_DONE = 50        # завершил все обязательные точки
 XP_QR_BONUS = 0           # за QR пока не отдельная награда
 
+# Сложность маршрута умножает награду за точку
+DIFFICULTY_MULT = {
+    "лёгкий": 1.0, "легкий": 1.0, "easy": 1.0,
+    "средний": 1.3, "medium": 1.3,
+    "сложный": 1.6, "hard": 1.6,
+    "очень сложный": 2.0,
+}
+DEFAULT_DIFFICULTY = 1.0
 
-def xp_for_point(already_visited: bool) -> int:
-    """ТЗ 4.3: повторная отметка не начисляет повторный XP."""
-    return 0 if already_visited else XP_POINT
+# Награда за пользовательский контент — только после одобрения
+XP_CONTRIBUTION = {
+    "photo": 10,       # принёс кадр точки
+    "note": 5,         # полезная заметка
+    "condition": 8,    # состояние маршрута: грязь, закрыто, вода
+    "correction": 15,  # исправил ошибку в данных
+}
+DAILY_XP_CAP = 300   # защита от накрутки: больше 300 XP в день не даём
+
+
+def difficulty_mult(route: dict) -> float:
+    """Коэффициент сложности маршрута. Неизвестная сложность = 1.0."""
+    raw = str((route or {}).get("difficulty") or "").strip().lower()
+    return DIFFICULTY_MULT.get(raw, DEFAULT_DIFFICULTY)
+
+
+def xp_for_point(route: dict, points_total: int) -> int:
+    """Сколько даёт одна точка с учётом сложности и размера маршрута."""
+    base = XP_POINT_BASE
+    if points_total > 10:
+        base += (points_total - 10) * XP_POINT_PER_EXTRA
+    return int(round(base * difficulty_mult(route)))
+
+
+def xp_for_contribution(kind: str) -> int:
+    """Награда за одобренный материал. Неизвестный тип — 0."""
+    return int(XP_CONTRIBUTION.get(kind, 0))
 
 
 # ────────────────────── время ──────────────────────
@@ -181,6 +217,7 @@ class RoutesCore:
             res["radius_m"] = radius
             return res
 
+        points_total = len(self.points(route_id))
         already = point_id in self.store.visited_point_ids(user_id, route_id)
         # Сначала записываем, потом начисляем: ТЗ 7 требует, чтобы ошибка
         # сохранения не приводила к XP.
@@ -189,12 +226,13 @@ class RoutesCore:
         gained = 0
         if not already:
             self.store.mark_point_visited(user_id, route_id, point_id)
-            gained = self.store.add_xp_log(user_id, route_id, point_id,
-                                           "ROUTE_CHECKIN_SUCCESS", XP_POINT)
+            gained = self.store.grant_xp(user_id, route_id, point_id,
+                                        "ROUTE_CHECKIN_SUCCESS",
+                                        xp_for_point(route, points_total), DAILY_XP_CAP)
         pr = self.progress(user_id, route_id)
         if pr["status"] == "completed" and not self.store.route_completed_awarded(user_id, route_id):
-            gained += self.store.add_xp_log(user_id, route_id, None,
-                                            "ROUTE_COMPLETED", XP_ROUTE_DONE)
+            gained += self.store.grant_xp(user_id, route_id, None,
+                                          "ROUTE_COMPLETED", XP_ROUTE_DONE, DAILY_XP_CAP)
             self.store.mark_route_completed(user_id, route_id)
         return {
             "ok": True,
@@ -214,18 +252,22 @@ class RoutesCore:
         if qr.get("status") != "active":
             return {"ok": False, "reason": "disabled_token", "xp": 0}
         route_id, point_id = qr["route_id"], qr["point_id"]
+        points_total = len(self.points(route_id))
+        route = self.route(route_id) or {}
         already = point_id in self.store.visited_point_ids(user_id, route_id)
         self.store.add_checkin(user_id, username, route_id, point_id, "qr",
                                None, None, None, "accepted")
         gained = 0
         if not already:
             self.store.mark_point_visited(user_id, route_id, point_id)
-            gained = self.store.add_xp_log(user_id, route_id, point_id,
-                                           "ROUTE_CHECKIN_SUCCESS", XP_POINT + XP_QR_BONUS)
+            gained = self.store.grant_xp(user_id, route_id, point_id,
+                                        "ROUTE_CHECKIN_SUCCESS",
+                                        xp_for_point(route, points_total) + XP_QR_BONUS,
+                                        DAILY_XP_CAP)
         pr = self.progress(user_id, route_id)
         if pr["status"] == "completed" and not self.store.route_completed_awarded(user_id, route_id):
-            gained += self.store.add_xp_log(user_id, route_id, None,
-                                            "ROUTE_COMPLETED", XP_ROUTE_DONE)
+            gained += self.store.grant_xp(user_id, route_id, None,
+                                          "ROUTE_COMPLETED", XP_ROUTE_DONE, DAILY_XP_CAP)
             self.store.mark_route_completed(user_id, route_id)
         return {"ok": True, "reason": "accepted", "already": already,
                 "xp": gained, "progress": pr,
@@ -250,8 +292,24 @@ class RoutesCore:
         return {"ok": True, "contribution_id": cid, "status": "pending"}
 
     def approve_contribution(self, cid: str, moderator_id: int) -> dict:
+        """Одобрение даёт автору XP пропорционально его вкладу.
+
+        ТЗ: материал не виден до одобрения, значит и XP — только после.
+        Отклонение XP не даёт, но попытка остаётся в журнале.
+        """
+        item = self.store.contribution(cid)
+        if not item:
+            return {"ok": False, "xp": 0}
+        if item.get("status") != "pending":
+            return {"ok": False, "xp": 0, "reason": "already_decided"}
         ok = self.store.set_contribution_status(cid, "approved", moderator_id)
-        return {"ok": ok}
+        if not ok:
+            return {"ok": False, "xp": 0}
+        amount = xp_for_contribution(item.get("type", ""))
+        gained = self.store.grant_xp(item["user_id"], item.get("route_id") or "",
+                                     item.get("point_id"), "ROUTE_CONTRIBUTION_APPROVED",
+                                     amount, DAILY_XP_CAP)
+        return {"ok": True, "xp": gained, "user_id": item["user_id"]}
 
     def reject_contribution(self, cid: str, moderator_id: int) -> dict:
         ok = self.store.set_contribution_status(cid, "rejected", moderator_id)

@@ -28,6 +28,7 @@ from aiogram.types import (BufferedInputFile, InlineKeyboardButton,
                            ReplyKeyboardMarkup, ReplyKeyboardRemove)
 
 import routes20
+import sheets_sync
 from storage import JsonStore
 
 logging.basicConfig(level=logging.INFO,
@@ -62,6 +63,7 @@ def kb_routes() -> InlineKeyboardMarkup:
             callback_data=f"rt:{r['route_id']}")])
     if is_admin_all_empty():
         rows.append([InlineKeyboardButton(text="📥 Загрузить демо-данные", callback_data="seed")])
+    rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -76,7 +78,8 @@ def kb_route(route_id: str) -> InlineKeyboardMarkup:
             text=f"{p.get('order', '')}. {p.get('title', '')}",
             callback_data=f"pt:{route_id}:{p['point_id']}")])
     rows.append([InlineKeyboardButton(text="📊 Мой прогресс", callback_data=f"pr:{route_id}")])
-    rows.append([InlineKeyboardButton(text="◀️ К маршрутам", callback_data="routes")])
+    rows.append([InlineKeyboardButton(text="◀️ К маршрутам", callback_data="routes"),
+                 InlineKeyboardButton(text="🏠 Меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -88,13 +91,63 @@ def kb_point(route_id: str, point_id: str) -> InlineKeyboardMarkup:
                               callback_data=f"cf:{route_id}:{point_id}")],
         [InlineKeyboardButton(text="📝 Добавить заметку",
                               callback_data=f"cn:{route_id}:{point_id}")],
-        [InlineKeyboardButton(text="◀️ Назад", callback_data=f"rt:{route_id}")],
+        [InlineKeyboardButton(text="◀️ Назад", callback_data=f"rt:{route_id}"),
+         InlineKeyboardButton(text="🏠 Меню", callback_data="menu")],
     ])
+
+
+def kb_main() -> InlineKeyboardMarkup:
+    """Главное меню. Есть всегда — чтобы выйти можно было откуда угодно."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🗺 Маршруты", callback_data="routes")],
+        [InlineKeyboardButton(text="📊 Мой прогресс", callback_data="myprogress"),
+         InlineKeyboardButton(text="⚡ Мои XP", callback_data="myxp")],
+    ])
+
+
+def kb_main_after(user_id: int) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="🗺 Маршруты", callback_data="routes")],
+            [InlineKeyboardButton(text="📊 Мой прогресс", callback_data="myprogress"),
+             InlineKeyboardButton(text="⚡ Мои XP", callback_data="myxp")]]
+    if is_admin(user_id):
+        rows.append([InlineKeyboardButton(text="🛠 Модерация", callback_data="mod")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def kb_progress(route_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="◀️ К маршруту", callback_data=f"rt:{route_id}")]])
+        [InlineKeyboardButton(text="◀️ К маршруту", callback_data=f"rt:{route_id}"),
+         InlineKeyboardButton(text="🏠 Меню", callback_data="menu")]])
+
+
+async def notify_admins_contribution(cid: str) -> None:
+    """Шлёт материал на модерацию ВСЕМ админам сразу — ждать /mod не нужно."""
+    item = store.contribution(cid)
+    if not item:
+        return
+    point = core.point(item["route_id"], item.get("point_id") or "") or {}
+    route = core.route(item["route_id"]) or {}
+    text = (f"📥 <b>Новый материал на проверку</b>\n\n"
+            f"Тип: <b>{item['type']}</b>\n"
+            f"Маршрут: {route.get('title', item['route_id'])}\n"
+            f"Точка: {point.get('title', '—')}\n"
+            f"От: @{item['username'] or item['user_id']}\n\n"
+            f"{item.get('text') or '<i>без текста</i>'}\n\n"
+            f"⚡ За одобрение автору: +{routes20.xp_for_contribution(item['type'])} XP")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Принять", callback_data=f"ca:{cid}"),
+        InlineKeyboardButton(text="❌ Отклонить", callback_data=f"cr:{cid}"),
+    ]])
+    for admin_id in ADMIN_IDS:
+        try:
+            if item.get("file_id"):
+                await bot.send_photo(admin_id, item["file_id"], caption=text,
+                                     reply_markup=kb, parse_mode="HTML")
+            else:
+                await bot.send_message(admin_id, text, reply_markup=kb,
+                                       parse_mode="HTML")
+        except Exception as e:
+            logger.warning("Не смог отправить модерацию админу %s: %s", admin_id, e)
 
 
 # ────────────────────── состояния ──────────────────────
@@ -106,6 +159,36 @@ class Flow(StatesGroup):
 
 
 # ────────────────────── экраны ──────────────────────
+
+def main_menu_text(user_id: int) -> str:
+    xp = store.user_xp(user_id)
+    today = store.xp_today(user_id)
+    return (f"🗺 <b>Маршруты Севастополя</b>\n\n"
+            f"⚡ Твой XP: <b>{xp}</b> (сегодня +{today} из {routes20.DAILY_XP_CAP})\n\n"
+            "Выбери, что делать:")
+
+
+def xp_breakdown_text(user_id: int) -> str:
+    """Откуда взялись XP — по событиям, а не одно число."""
+    log = [e for e in store.xp_log() if int(e.get("user_id") or 0) == int(user_id)]
+    if not log:
+        return "⚡ XP пока нет. Начни маршрут и отметься на точке."
+    titles = {
+        "ROUTE_START": "старт маршрута",
+        "ROUTE_CHECKIN_SUCCESS": "отметка на точке",
+        "ROUTE_COMPLETED": "маршрут пройден",
+        "ROUTE_CONTRIBUTION_APPROVED": "одобренный материал",
+    }
+    by_type: dict[str, list[int]] = {}
+    for e in log:
+        key = titles.get(e.get("event"), e.get("event") or "—")
+        by_type.setdefault(key, []).append(int(e.get("xp") or 0))
+    lines = [f"⚡ <b>Твои XP: {store.user_xp(user_id)}</b>",
+             f"Сегодня: +{store.xp_today(user_id)} из {routes20.DAILY_XP_CAP}", ""]
+    for name, amounts in sorted(by_type.items(), key=lambda kv: -sum(kv[1])):
+        lines.append(f"• {name}: <b>{sum(amounts)}</b> XP ({len(amounts)} раз)")
+    return "\n".join(lines)
+
 
 def route_text(route_id: str) -> str:
     r = core.route(route_id) or {}
@@ -168,13 +251,13 @@ async def start_qr(message: types.Message, command: CommandObject):
 
 @dp.message(CommandStart())
 async def start(message: types.Message):
-    await message.answer(
-        "🗺 <b>Тестовый бот маршрутов</b>\n\n"
-        "Песочница City Routes 2.0. Основной бот не затронут.\n\n"
-        "/routes — маршруты\n"
-        "/progress — мой прогресс\n"
-        + ("/mod — очередь модерации\n" if is_admin(message.from_user.id) else ""),
-        parse_mode="HTML")
+    await message.answer(main_menu_text(message.from_user.id),
+                         reply_markup=kb_main_after(message.from_user.id),
+                         parse_mode="HTML")
+    if is_admin(message.from_user.id):
+        await message.answer(
+            "<i>Тебе как админу: /sync — залить маршруты из таблицы, "
+            "/mod — очередь модерации.</i>", parse_mode="HTML")
 
 
 @dp.message(Command("routes"))
@@ -193,6 +276,39 @@ async def cmd_progress(message: types.Message):
         return
     parts = [progress_text(pr["route_id"], message.from_user.id) for pr in rows]
     await message.answer("\n\n".join(parts), parse_mode="HTML")
+
+
+@dp.message(Command("sync"))
+async def cmd_sync(message: types.Message):
+    """Залить маршруты и точки из таблицы. Только чтение — таблица не меняется."""
+    if not is_admin(message.from_user.id):
+        return
+    table = os.environ.get("TABLE_FILE", "")
+    if not table:
+        await message.answer(
+            "📄 <b>Не указан файл таблицы</b>\n\n"
+            "В ячейке настроек добавь строку:\n"
+            "<code>TABLE_FILE=/content/SevastopolAIbot/testroutes09.12/Маршруты.xlsx</code>\n\n"
+            "Или положи таблицу рядом и укажи имя файла.",
+            parse_mode="HTML")
+        return
+    path = Path(table)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[1] / path
+    if not path.exists():
+        await message.answer(f"❌ Файл не найден: <code>{path}</code>", parse_mode="HTML")
+        return
+    res = sheets_sync.sync_to_store(store, path)
+    lines = [f"✅ <b>Загружено из таблицы</b>",
+             f"Маршрутов: {res['routes']}",
+             f"Точек: {res['points']}"]
+    if res["routes_without_points"]:
+        lines += ["", "⚠️ Маршруты без точек: " + ", ".join(res["routes_without_points"][:10])]
+    if res["points_without_coords"]:
+        lines += ["⚠️ Точки без координат: " + ", ".join(res["points_without_coords"][:10])]
+        lines += ["<i>Такие точки не пройдут check-in — заполни Широту и Долготу.</i>"]
+    await message.answer("\n".join(lines), parse_mode="HTML",
+                         reply_markup=kb_main_after(message.from_user.id))
 
 
 @dp.message(Command("mod"))
@@ -235,6 +351,28 @@ async def on_cb(call: types.CallbackQuery, state: FSMContext):
                 return
             seed_demo(store)
             await call.message.answer("✅ Демо-данные загружены. /routes")
+            await call.answer()
+            return
+
+        if data == "menu":
+            await call.message.answer(main_menu_text(uid), reply_markup=kb_main_after(uid),
+                                      parse_mode="HTML")
+            await call.answer()
+            return
+
+        if data == "myprogress":
+            await cmd_progress(call.message)
+            await call.answer()
+            return
+
+        if data == "myxp":
+            await call.message.answer(xp_breakdown_text(uid), parse_mode="HTML",
+                                      reply_markup=kb_main_after(uid))
+            await call.answer()
+            return
+
+        if data == "mod":
+            await cmd_mod(call.message)
             await call.answer()
             return
 
@@ -307,12 +445,39 @@ async def on_cb(call: types.CallbackQuery, state: FSMContext):
                 return
             approve = data.startswith("ca:")
             cid = data.split(":", 1)[1]
+            author_id = (store.contribution(cid) or {}).get("user_id")
             if approve:
-                core.approve_contribution(cid, uid)
+                res = core.approve_contribution(cid, uid)
             else:
                 core.reject_contribution(cid, uid)
+                res = {"ok": True, "xp": 0}
             await call.message.edit_reply_markup(reply_markup=None)
-            await call.message.answer("✅ Принято" if approve else "❌ Отклонено")
+
+            if not res.get("ok"):
+                await call.message.answer("⚠️ Материал уже обработан или не найден.")
+                await call.answer()
+                return
+
+            note = ("✅ Принято" if approve else "❌ Отклонено")
+            if approve:
+                note += f" · автору +{res.get('xp', 0)} XP"
+            await call.message.answer(note)
+
+            # Сообщаем автору, что решили — иначе он не понимает, что случилось
+            if author_id:
+                try:
+                    if approve:
+                        await bot.send_message(
+                            author_id,
+                            f"✅ Твой материал одобрен!\n⚡ +{res.get('xp', 0)} XP\n"
+                            f"Всего XP: {store.user_xp(author_id)}")
+                    else:
+                        await bot.send_message(
+                            author_id,
+                            "❌ Твой материал не приняли.\n"
+                            "Ничего страшного — попробуй добавить что-то другое.")
+                except Exception as e:
+                    logger.warning("Не смог уведомить автора %s: %s", author_id, e)
             await call.answer()
             return
 
@@ -364,20 +529,31 @@ async def on_location(message: types.Message, state: FSMContext):
 async def on_photo(message: types.Message, state: FSMContext):
     st = await state.get_data()
     file_id = message.photo[-1].file_id
-    core.submit_contribution(message.from_user.id, message.from_user.username or "",
-                             st["rid"], st.get("pid"), "photo",
-                             message.caption or "", file_id)
+    res = core.submit_contribution(message.from_user.id, message.from_user.username or "",
+                                   st["rid"], st.get("pid"), "photo",
+                                   message.caption or "", file_id)
     await state.clear()
-    await message.answer("✅ Фото ушло на проверку. Появится в карточке после одобрения.")
+    await message.answer(
+        "✅ Фото ушло на проверку.\n"
+        f"После одобрения автору +{routes20.xp_for_contribution('photo')} XP, "
+        "и кадр появится в карточке точки.",
+        reply_markup=kb_main_after(message.from_user.id))
+    if res.get("ok"):
+        await notify_admins_contribution(res["contribution_id"])
 
 
 @dp.message(Flow.contribution_text)
 async def on_note(message: types.Message, state: FSMContext):
     st = await state.get_data()
-    core.submit_contribution(message.from_user.id, message.from_user.username or "",
-                             st["rid"], st.get("pid"), "note", message.text or "", "")
+    res = core.submit_contribution(message.from_user.id, message.from_user.username or "",
+                                   st["rid"], st.get("pid"), "note", message.text or "", "")
     await state.clear()
-    await message.answer("✅ Заметка ушла на проверку.")
+    await message.answer(
+        "✅ Заметка ушла на проверку.\n"
+        f"После одобрения автору +{routes20.xp_for_contribution('note')} XP.",
+        reply_markup=kb_main_after(message.from_user.id))
+    if res.get("ok"):
+        await notify_admins_contribution(res["contribution_id"])
 
 
 # ────────────────────── демо-данные ──────────────────────

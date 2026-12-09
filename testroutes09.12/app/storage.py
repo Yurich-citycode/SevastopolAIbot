@@ -181,6 +181,32 @@ class JsonStore:
         self.save()
         return int(amount)
 
+    def grant_xp(self, user_id: int, route_id: str | None, point_id: str | None,
+                 event: str, amount: int, daily_cap: int | None = None) -> int:
+        """Начисление с дневным капом: защита от накрутки.
+
+        Кап считается по сегодняшним записям журнала, поэтому переживает
+        перезапуск и не зависит от памяти процесса.
+        """
+        if amount <= 0:
+            return 0
+        if daily_cap:
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            spent = sum(int(e.get("xp") or 0) for e in self.data["xp_log"]
+                        if int(e.get("user_id") or 0) == int(user_id)
+                        and str(e.get("ts") or "").startswith(today))
+            left = max(0, daily_cap - spent)
+            amount = min(int(amount), left)
+            if amount <= 0:
+                return 0
+        return self.add_xp_log(user_id, route_id, point_id, event, amount)
+
+    def xp_today(self, user_id: int) -> int:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return sum(int(e.get("xp") or 0) for e in self.data["xp_log"]
+                   if int(e.get("user_id") or 0) == int(user_id)
+                   and str(e.get("ts") or "").startswith(today))
+
     def user_xp(self, user_id: int) -> int:
         return sum(int(e.get("xp") or 0) for e in self.data["xp_log"]
                    if int(e.get("user_id") or 0) == int(user_id))
