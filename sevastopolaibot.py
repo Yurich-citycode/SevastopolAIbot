@@ -678,6 +678,11 @@ def set_member(user_id: int, days: int, source: str = "paid") -> bool:
         passport["status"] = "MEMBER"
     current = passport.get("member_source")
     passport["member_source"] = source if current in (None, source) else "mixed"
+    # Без member_plan forget_user не поймёт, что человек платил, и удалит
+    # паспорт целиком вместо обезличивания → теряется след оплаты на 5 лет
+    # (требование по ПДн). migrate_passport ставит None, поэтому setdefault молчит.
+    if not passport.get("member_plan"):
+        passport["member_plan"] = source if source in ("basic", "founder") else "basic"
     save_state()
     logger.info("Членство: %s +%s дней (source=%s) до %s", user_id, days, source, passport["member_until"])
     return True
