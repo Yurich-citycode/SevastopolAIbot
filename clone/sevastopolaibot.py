@@ -1313,15 +1313,16 @@ def create_carousel_card(places, index: int, category_key: str, user_id=None):
         return "Заведение не найдено", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    # Чистим эмодзи и мусор из ячеек таблицы: бот рисует свои иконки
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    address = pick(item, "Адрес", default="Адрес не указан")
-    district = pick(item, "Район")
+    description = clean_bullets(pick(item, "Описание"))
+    address = clean_field(pick(item, "Адрес"), ) or "Адрес не указан"
+    district = clean_field(pick(item, "Район"))
     coords = pick(item, "Координаты")
-    phone = pick(item, "Телефон")
-    work_time = pick(item, *WORK_TIME_KEYS)
+    phone = clean_field(pick(item, "Телефон"))
+    work_time = clean_field(pick(item, *WORK_TIME_KEYS), multiline=True)
 
     distance_block = ""
     if "distance" in item:
@@ -1395,11 +1396,11 @@ def create_location_carousel(places, index: int, category_key: str, user_id=None
         return "Локация не найдена", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    orientir = pick(item, "Ориентир", default="Не указан")
+    description = clean_bullets(pick(item, "Описание"))
+    orientir = clean_field(pick(item, "Ориентир")) or "Не указан"
     coords = pick(item, "Координаты")
 
     head = f"📍 <b>{esc(name)}</b>\n\n🗺 <b>Ориентир:</b> {esc(orientir)}\n\n"
@@ -1436,12 +1437,12 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
         return "Маршрут не найден", None, None
     item = places[index]
     total = len(places)
-    name = pick(item, "Название", default="Без названия")
+    name = clean_field(pick(item, "Название", default="Без названия"))
     raw_photo = clean_url(pick(item, "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
-    description = pick(item, "Описание")
-    duration = pick(item, "Длина/Время", default="Не указано")
-    difficulty = pick(item, "Сложность", default="Не указана")
+    description = clean_bullets(pick(item, "Описание"))
+    duration = clean_field(pick(item, "Длина/Время")) or "Не указано"
+    difficulty = clean_field(pick(item, "Сложность")) or "Не указана"
     map_url = clean_url(pick(item, "Ссылка на карту"))
     coords = pick(item, "Координаты")
 
@@ -1623,13 +1624,13 @@ def create_event_carousel(events: list[dict], index: int):
     """Интерактивная карточка события с афишей/фото, временем, ценой и прямой кнопкой покупки билетов."""
     total = len(events)
     ev = events[index % total]
-    title = ev.get("title") or pick(ev, "Название", default="Событие в Севастополе")
-    ev_date = ev.get("date") or pick(ev, "Дата")
-    ev_time = ev.get("time") or ""
-    place = ev.get("place") or pick(ev, "Место", default="Севастополь")
-    price = ev.get("price") or ""
-    cat = ev.get("category") or pick(ev, "Категория", default="Афиша")
-    desc = ev.get("description") or pick(ev, "Описание")
+    title = clean_field(ev.get("title") or pick(ev, "Название", default="Событие в Севастополе"))
+    ev_date = clean_field(ev.get("date") or pick(ev, "Дата"))
+    ev_time = clean_field(ev.get("time")) or ""
+    place = clean_field(ev.get("place") or pick(ev, "Место", default="Севастополь"))
+    price = clean_field(ev.get("price"))
+    cat = clean_field(ev.get("category") or pick(ev, "Категория", default="Афиша"))
+    desc = clean_bullets(ev.get("description") or pick(ev, "Описание"))
     photo = ev.get("photo") or clean_url(pick(ev, "Ссылка на афишу"))
     buy_url = clean_url(ev.get("buy_url") or pick(ev, "Купить"))
 
