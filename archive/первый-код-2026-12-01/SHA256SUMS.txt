@@ -1,0 +1,2 @@
+a44683fc17089568165448d3113daf8f4564bd017139420a9db78c80e37ff109  sevastopolaibot_v1_2026-12-01.py
+c8cefe49cbafd166f21c59cef714aa954b3de4b9a2483c55e492b86014f1d50c  sevastopolaibot_v6_как_у_Вадика.py
