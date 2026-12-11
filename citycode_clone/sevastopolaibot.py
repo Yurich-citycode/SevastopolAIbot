@@ -152,6 +152,16 @@ CHANNEL_PUBLISH_ENABLED = (env_str("CHANNEL_PUBLISH_ENABLED", "0") == "1")
 CITYCODE_ENABLED = (env_str("CITYCODE_ENABLED", "0") == "1")
 CITYCODE_ADMIN_ONLY = (env_str("CITYCODE_ADMIN_ONLY", "0") == "1")
 
+# Адрес Mini App (этап A — прототипы концепций). Пусто = кнопки нет.
+# Telegram открывает web_app только по HTTPS, поэтому http-адрес не примем.
+MINIAPP_URL = env_str("MINIAPP_URL", "").strip()
+if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
+    log_line = f"MINIAPP_URL без https — кнопка Mini App отключена: {MINIAPP_URL}"
+    MINIAPP_URL = ""
+else:
+    log_line = ""
+MINIAPP_URL_WARNING = log_line
+
 CITYCODE: dict = cc.empty_state()   # коммерческий контур, кладётся в state
 
 # ────────────────────── кэш ──────────────────────
@@ -721,7 +731,8 @@ async def _citycode_callback(call: types.CallbackQuery, state: FSMContext, data:
     if action == "menu":
         await show(
             ccui.menu_text(CITYCODE, user_id, passport, is_admin(user_id)),
-            ccui.menu_kb(is_blogger=is_blogger, is_partner=is_partner, is_admin=is_admin(user_id)),
+            ccui.menu_kb(is_blogger=is_blogger, is_partner=is_partner,
+                         is_admin=is_admin(user_id), app_url=MINIAPP_URL),
         )
         await call.answer()
 
@@ -4190,7 +4201,7 @@ async def cc_cmd_stats(message: types.Message):
                          else ccui.menu_text(CITYCODE, message.from_user.id,
                                              PASSPORTS.get(message.from_user.id),
                                              False),
-                         parse_mode="HTML", reply_markup=ccui.menu_kb())
+                         parse_mode="HTML", reply_markup=ccui.menu_kb(app_url=MINIAPP_URL))
 
 
 @dp.message(Command("forget"))
@@ -4708,12 +4719,15 @@ def citycode_diagnostic() -> str:
     lines.append(f"  Платежи:          {'РАЗРЕШЕНЫ' if PAYMENTS_ENABLED else 'выключены'}")
     lines.append(f"  Публикации:       {'РАЗРЕШЕНЫ' if CHANNEL_PUBLISH_ENABLED else 'выключены'}")
     lines.append(f"  CITY CODE:        {'включён' if CITYCODE_ENABLED else 'выключен'}")
+    lines.append(f"  Mini App:         {MINIAPP_URL or 'не задан (кнопки нет)'}")
     if CITYCODE_ADMIN_ONLY:
         lines.append("  Доступ:           только администраторы")
     lines.append("")
 
     # Проверки безопасности: тестовая копия не должна указывать на рабочие данные
     warnings = []
+    if MINIAPP_URL_WARNING:
+        warnings.append(MINIAPP_URL_WARNING)
     if TEST_MODE:
         if STATE_FILE == "bot_state.json":
             warnings.append("STATE_FILE не переопределён — совпадает с основным ботом")

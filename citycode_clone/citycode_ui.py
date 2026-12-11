@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import html
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 import citycode_core as cc
 
@@ -30,8 +30,18 @@ def section_is_on(settings: dict, key: str) -> bool:
 
 # ────────────────────── клавиатуры ──────────────────────
 
-def menu_kb(*, is_blogger: bool = False, is_partner: bool = False, is_admin: bool = False):
-    rows = [
+def menu_kb(*, is_blogger: bool = False, is_partner: bool = False,
+            is_admin: bool = False, app_url: str = ""):
+    """Меню CITY CODE.
+
+    app_url — адрес Mini App. Если он не задан, кнопки просто нет:
+    бот ведёт себя ровно как раньше, без пустых «открыть приложение».
+    """
+    rows = []
+    if app_url:
+        rows.append([InlineKeyboardButton(
+            text="🪪 Открыть паспорт", web_app=WebAppInfo(url=app_url))])
+    rows += [
         [InlineKeyboardButton(text="🪪 Мой паспорт", callback_data="ccx:passport")],
         [InlineKeyboardButton(text="🎁 Мои вознаграждения", callback_data="ccx:rewards")],
         [InlineKeyboardButton(text="🏪 Партнёры CITY CODE", callback_data="ccx:partners")],
@@ -42,7 +52,10 @@ def menu_kb(*, is_blogger: bool = False, is_partner: bool = False, is_admin: boo
         rows.append([InlineKeyboardButton(text="🏬 Кабинет партнёра", callback_data="ccx:partner")])
     if is_admin:
         rows.append([InlineKeyboardButton(text="⚙️ Админка CITY CODE", callback_data="ccx:admin")])
-    rows.append([InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")])
+    rows.append([InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu"),
+                 ] if not app_url else
+                [InlineKeyboardButton(text="🔗 Копировать адрес", url=app_url),
+                 InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
