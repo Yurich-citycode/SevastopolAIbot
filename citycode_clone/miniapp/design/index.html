@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CITY CODE 2.0 — три направления</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,600&family=Manrope:wght@300;400;500;600;700&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  :root{
+    --ink:#141312; --paper:#e8e2d8; --accent:#ff5b1a;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+    --sans:"Manrope",system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  html,body{height:100%}
+  body{
+    background:var(--paper); color:var(--ink);
+    font-family:var(--sans); font-weight:400;
+    -webkit-font-smoothing:antialiased;
+    background-image:
+      linear-gradient(to right, rgba(20,19,18,.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(20,19,18,.05) 1px, transparent 1px);
+    background-size:56px 56px;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:clamp(28px,6vw,80px) clamp(20px,5vw,48px) 96px}
+
+  /* ── шапка ── */
+  .top{
+    display:flex;justify-content:space-between;align-items:flex-start;
+    gap:20px;flex-wrap:wrap;
+    border-bottom:1px solid rgba(20,19,18,.28);padding-bottom:20px;
+  }
+  .mark{display:flex;align-items:center;gap:11px}
+  .mark i{
+    width:11px;height:11px;background:var(--accent);display:block;
+    border-radius:2px;box-shadow:0 0 0 4px rgba(255,91,26,.14);
+  }
+  .mark b{font-family:var(--mono);font-size:12.5px;letter-spacing:.26em;font-weight:500;text-transform:uppercase}
+  .meta{font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;line-height:1.9;
+        text-align:right;text-transform:uppercase;opacity:.5}
+
+  h1{
+    font-family:"Instrument Serif",Georgia,serif;font-weight:400;
+    font-size:clamp(42px,9vw,104px);line-height:.88;letter-spacing:-.03em;
+    margin:clamp(34px,6vw,58px) 0 0;
+  }
+  h1 em{font-style:italic;color:var(--accent)}
+  .sub{
+    max-width:56ch;margin-top:22px;font-size:clamp(14px,1.6vw,16.5px);
+    line-height:1.62;font-weight:400;opacity:.72;
+  }
+  .sub b{font-weight:600;opacity:1}
+
+  /* ── сетка карточек ── */
+  .grid{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
+    gap:1px;background:rgba(20,19,18,.22);
+    margin-top:clamp(38px,6vw,62px);
+    border:1px solid rgba(20,19,18,.22);
+  }
+  .card{
+    background:var(--paper);padding:clamp(24px,3vw,32px);
+    display:flex;flex-direction:column;gap:18px;
+    text-decoration:none;color:inherit;position:relative;
+    transition:background .35s cubic-bezier(.2,.7,.2,1);
+  }
+  .card:hover{background:#f5f0e7}
+  .card:hover .swatch{border-color:var(--accent)}
+  .card:hover .go{color:var(--accent);transform:translateX(5px)}
+  .card:hover .num{color:var(--accent)}
+
+  .card-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  .num{font-family:var(--mono);font-size:11px;letter-spacing:.2em;opacity:.42;transition:.3s}
+  .kind{font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;text-transform:uppercase;opacity:.52}
+
+  .name{font-size:clamp(23px,3vw,29px);letter-spacing:-.02em;font-weight:600;line-height:1.1}
+  .name span{display:block;font-weight:300;font-size:12.5px;letter-spacing:.15em;
+             text-transform:uppercase;opacity:.48;margin-top:9px}
+
+  .desc{font-size:13.5px;line-height:1.6;opacity:.7;flex:1}
+
+  .swatch{display:flex;height:26px;border:1px solid rgba(20,19,18,.16);transition:.35s}
+  .swatch i{flex:1}
+
+  .card-foot{display:flex;justify-content:space-between;align-items:center;
+             border-top:1px solid rgba(20,19,18,.14);padding-top:15px;margin-top:2px}
+  .fonts{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;opacity:.45;text-transform:uppercase}
+  .go{font-family:var(--mono);font-size:11px;letter-spacing:.16em;
+      transition:.3s;text-transform:uppercase;font-weight:500}
+  .go::after{content:" →"}
+
+  /* ── подвал ── */
+  .foot{
+    margin-top:clamp(40px,7vw,72px);padding-top:26px;
+    border-top:1px solid rgba(20,19,18,.28);
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:32px;
+  }
+  .foot h3{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;
+           text-transform:uppercase;opacity:.45;margin-bottom:13px}
+  .foot ul{list-style:none;display:flex;flex-direction:column;gap:8px}
+  .foot li{font-size:12.5px;line-height:1.5;opacity:.72;padding-left:15px;position:relative}
+  .foot li::before{content:"";position:absolute;left:0;top:.62em;
+                   width:5px;height:1px;background:var(--accent)}
+  .foot li.no::before{background:rgba(20,19,18,.3)}
+  .note{font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;line-height:1.85;
+        opacity:.42;margin-top:38px;max-width:70ch}
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <div class="top">
+    <div class="mark"><i></i><b>CITY CODE 2.0</b></div>
+    <div class="meta">
+      Art Direction<br>
+      Три направления · Этап A
+    </div>
+  </div>
+
+  <h1>Один город —<br><em>три интонации</em></h1>
+
+  <p class="sub">
+    Три полноценных направления. В каждом — <b>паспорт, главная, партнёры, кошелёк, рост</b>.
+    Механики одинаковые, характер разный. Открывай подряд и сравнивай ощущение,
+    а не экраны по отдельности.
+  </p>
+
+  <nav class="grid">
+
+    <a class="card" href="concept-atlas/index.html">
+      <div class="card-top">
+        <span class="num">01</span>
+        <span class="kind">Архитектура</span>
+      </div>
+      <div class="name">ATLAS<span>Сетка и координаты</span></div>
+      <p class="desc">
+        Город как чертёж. Объекты пронумерованы, паспорт — карточка в архиве,
+        счета живут как три отдельные записи. Дисциплина, точность, инженерия.
+      </p>
+      <div class="swatch">
+        <i style="background:#161513"></i>
+        <i style="background:#efe9df"></i>
+        <i style="background:#ff5b1a"></i>
+      </div>
+      <div class="card-foot">
+        <span class="fonts">Manrope · Mono</span>
+        <span class="go">Смотреть</span>
+      </div>
+    </a>
+
+    <a class="card" href="concept-ledger/index.html">
+      <div class="card-top">
+        <span class="num">02</span>
+        <span class="kind">Редакция</span>
+      </div>
+      <div class="name">LEDGER<span>Выпуск и содержание</span></div>
+      <p class="desc">
+        Город как журнал. Обложка, содержание со страницами, буквица, развороты.
+        Паспорт читается как личная страница издания. Тепло, культура, текст.
+      </p>
+      <div class="swatch">
+        <i style="background:#f2ede4"></i>
+        <i style="background:#171512"></i>
+        <i style="background:#e24a12"></i>
+      </div>
+      <div class="card-foot">
+        <span class="fonts">Fraunces · Manrope</span>
+        <span class="go">Смотреть</span>
+      </div>
+    </a>
+
+    <a class="card" href="concept-beacon/index.html">
+      <div class="card-top">
+        <span class="num">03</span>
+        <span class="kind">Ночь</span>
+      </div>
+      <div class="name">BEACON<span>Свет и координаты</span></div>
+      <p class="desc">
+        Город как ночная карта. Маяк вместо логотипа, паспорт — лампа, которая
+        загорается, кольца показывают прогресс. Тишина, глубина, атмосфера.
+      </p>
+      <div class="swatch">
+        <i style="background:#0e0d0c"></i>
+        <i style="background:#f5f1ea"></i>
+        <i style="background:#ff5f1f"></i>
+      </div>
+      <div class="card-foot">
+        <span class="fonts">Instrument · Manrope</span>
+        <span class="go">Смотреть</span>
+      </div>
+    </a>
+
+  </nav>
+
+  <div class="foot">
+    <div>
+      <h3>Что общего</h3>
+      <ul>
+        <li>Паспорт — главный объект, а не иконка в меню</li>
+        <li>Три счёта раздельно: XP, баллы, заработок</li>
+        <li>Закрытый раздел виден и объясняет условие</li>
+        <li>Один оранжевый акцент, без неона и градиентов</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Что различается</h3>
+      <ul>
+        <li>Тон: инженерия / культура / атмосфера</li>
+        <li>Типографика: гротеск / антиква / антиква-дисплей</li>
+        <li>Метафора города: чертёж / журнал / ночная карта</li>
+        <li class="no">И вес: светлая бумага / светлая бумага / тёмный фон</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Как смотреть</h3>
+      <ul>
+        <li>Начни с главной — там характер виден сразу</li>
+        <li>Потом паспорт: раскрой карточку тапом</li>
+        <li>Загляни в кошелёк — сравни три счёта</li>
+        <li class="no">Ссылку на реф можно скопировать в росте</li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="note">
+    Прототип без бэкенда: данные демонстрационные, живут в браузере.
+    Шрифты подгружаются из Google Fonts — если сети нет, сработает системный
+    запасной вариант, ритм сохранится.
+  </p>
+
+</main>
+</body>
+</html>
