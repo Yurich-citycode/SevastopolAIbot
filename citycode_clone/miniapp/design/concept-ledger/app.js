@@ -379,7 +379,8 @@ function ledgerRender(screen) {
 
 Nav.init('#app', ledgerRender);
 Nav.stack = ['home'];
-Nav.paint();
+/* Сначала обработчик, потом первый рендер: иначе послеRender
+   не успевает подписаться и экран остаётся прозрачным. */
 
 Nav.afterRender = () => {
   fillBars(document);
@@ -424,3 +425,7 @@ function openPartnerLedger(id) {
   document.querySelector('[data-close]').addEventListener('click',
     () => closeSheet(document.getElementById('sheet')));
 }
+
+/* Первый рендер — только после того, как назначен afterRender.
+   Иначе stagger не срабатывает и экран остаётся прозрачным. */
+Nav.paint();

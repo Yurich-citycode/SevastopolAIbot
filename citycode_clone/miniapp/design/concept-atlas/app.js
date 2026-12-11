@@ -316,7 +316,8 @@ function atlasRender(screen) {
 
 Nav.init('#app', atlasRender);
 Nav.stack = ['home'];
-Nav.paint();
+/* Сначала обработчик, потом первый рендер: иначе послеRender
+   не успевает подписаться и экран остаётся прозрачным. */
 
 Nav.afterRender = (screen) => {
   fillBars(document);
@@ -366,3 +367,7 @@ function openPartner(id) {
   document.querySelector('[data-close-sheet]').addEventListener('click',
     () => closeSheet(document.getElementById('sheet')));
 }
+
+/* Первый рендер — только после того, как назначен afterRender.
+   Иначе stagger не срабатывает и экран остаётся прозрачным. */
+Nav.paint();

@@ -329,7 +329,8 @@ function beaconRender(screen) {
 
 Nav.init('#app', beaconRender);
 Nav.stack = ['home'];
-Nav.paint();
+/* Сначала обработчик, потом первый рендер: иначе послеRender
+   не успевает подписаться и экран остаётся прозрачным. */
 
 Nav.afterRender = () => {
   fillBars(document);
@@ -375,3 +376,7 @@ function openPartnerBeacon(id) {
   document.querySelector('[data-close]').addEventListener('click',
     () => closeSheet(document.getElementById('sheet')));
 }
+
+/* Первый рендер — только после того, как назначен afterRender.
+   Иначе stagger не срабатывает и экран остаётся прозрачным. */
+Nav.paint();

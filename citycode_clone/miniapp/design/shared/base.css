@@ -37,12 +37,14 @@ a { color: inherit; }
 }
 
 .cc-screen.enter {
+  /* только сдвиг, без прозрачности: экран не имеет права быть невидимым,
+     даже если анимация не запустилась (фоновая вкладка, экономия батареи) */
   animation: ccScreenIn 260ms cubic-bezier(.22,.61,.36,1) both;
 }
 
 @keyframes ccScreenIn {
-  from { opacity: 0; transform: translateY(8px); }
-  to   { opacity: 1; transform: none; }
+  from { transform: translateY(8px); }
+  to   { transform: none; }
 }
 
 /* ── появление элементов ── */

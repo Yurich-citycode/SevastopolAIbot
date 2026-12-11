@@ -178,6 +178,15 @@ function stagger(scope, sel = '[data-stagger]') {
   });
 }
 
+/* Страховка: если анимация по какой-то причине не запустилась,
+   содержимое всё равно обязано быть видимым. Невидимый экран — это баг,
+   а не «красивое появление». */
+function revealAll(scope) {
+  (scope || document).querySelectorAll('[data-stagger]:not(.in)')
+    .forEach(el => el.classList.add('in'));
+}
+setTimeout(() => revealAll(document), 900);
+
 /* ── тосты ── */
 function toast(message, kind = 'ok') {
   let host = document.querySelector('.cc-toast-host');
