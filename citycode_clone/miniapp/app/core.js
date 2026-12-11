@@ -66,6 +66,11 @@ const DEMO_PEOPLE = {
   },
 };
 
+/* Демо-режим включается ТОЛЬКО адресом ?demo=1.
+   По умолчанию — выключен: приложение показывает одного человека
+   (настоящего, когда подключим backend) и никаких чужих профилей. */
+const DEMO_MODE = new URLSearchParams(location.search).has('demo');
+
 let ME = DEMO_PEOPLE.resident;
 
 /* ══════════════════ ШКАЛЫ ══════════════════ */
@@ -418,8 +423,10 @@ const CM = {
     </header>`;
   },
 
-  /* переключатель людей: только демо, в продакшене его нет */
+  /* Переключатель людей. Появляется ТОЛЬКО в демо-режиме:
+     без ?demo=1 его нет вообще — иначе человек увидит чужие профили. */
   switcher() {
+    if (!DEMO_MODE) return '';
     const chips = Object.values(DEMO_PEOPLE).map((p) => `
       <button class="sw-chip${p.key === ME.key ? ' on' : ''}" data-person="${p.key}">
         ${p.chip}
@@ -530,7 +537,7 @@ function screenHome() {
       <div class="hm-coords label">44°36′N · 33°31′E</div>
     </div>
 
-    ${CM.switcher()}
+    ${DEMO_MODE ? CM.switcher() : ''}
 
     <div class="hm-hero" data-reveal>
       <div class="label">Севастополь · клубный вход</div>
