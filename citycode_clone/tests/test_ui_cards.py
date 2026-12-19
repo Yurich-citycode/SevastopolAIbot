@@ -32,6 +32,14 @@ class BannerTests(unittest.TestCase):
                     self.assertEqual(image.format, "JPEG")
                     self.assertEqual(image.size, (1080, 620))
 
+    def test_section_banners_use_distinct_curated_photos(self):
+        banners = {
+            title: card_art.render_banner(title, "ГОРОДСКОЙ ГИД", plate_seed=title)
+            for title in ("Где поесть", "Локации", "Маршруты")
+        }
+        self.assertTrue(all(banners.values()))
+        self.assertEqual(len(set(banners.values())), 3)
+
     def test_widget_card_contains_structured_rows(self):
         data = card_art.render_widget_card(
             "Севастополь", "ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",

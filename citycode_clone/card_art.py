@@ -166,7 +166,7 @@ def _plate_files() -> list[str]:
         if not os.path.isdir(d):
             continue
         for name in sorted(os.listdir(d)):
-            if re.match(r"(art_plate|plate)[_-]?\w*\.(jpg|jpeg|png)$", name, re.I):
+            if re.match(r"(art_plate|plate|city)[_-]?\w*\.(jpg|jpeg|png)$", name, re.I):
                 p = os.path.join(d, name)
                 if 40_000 < os.path.getsize(p) < 8_000_000:
                     out.append(p)
@@ -191,7 +191,21 @@ def _load_plate(seed_text: str = "", w: int = W, h: int = 340,
     plates = _plate_files()
     if not plates:
         return None
-    if not seed_text:
+    seed = str(seed_text or "").casefold()
+    names = {os.path.basename(p).casefold(): p for p in plates}
+    preferred = None
+    if any(word in seed for word in ("где поесть", "еда", "кофе", "ресторан", "кафе", "пекар", "доставк")):
+        preferred = names.get("city_dining_wide.jpg")
+    elif any(word in seed for word in ("маршрут", "route", "прогул", "путь", "пеш")):
+        preferred = names.get("city_routes_wide.jpg")
+    elif any(word in seed for word in ("локац", "событ", "афиша", "места города")):
+        preferred = names.get("city_landmark_wide.jpg")
+    elif seed.strip() in ("севастополь", "главное меню", "городской гид"):
+        preferred = names.get("plate_a.jpg")
+
+    if preferred:
+        path = preferred
+    elif not seed_text:
         path = plates[0]
     else:
         idx = int(hashlib.md5(seed_text.encode("utf-8")).hexdigest()[:8], 16) % len(plates)
