@@ -1824,7 +1824,7 @@ def parse_foodnear(data: str):
     return parts[1], "_".join(parts[2:-1]), int(parts[-1])
 
 
-async def edit_or_reply_text(call: types.CallbackQuery, text: str, reply_markup):
+async def _edit_or_reply_plain(call: types.CallbackQuery, text: str, reply_markup):
     msg = call.message
     try:
         if msg.photo:
@@ -1848,12 +1848,12 @@ async def edit_or_reply_visual(call: types.CallbackQuery, text: str, reply_marku
     Telegram возвращаемся к прежнему текстовому экрану.
     """
     if len(text) > 980:
-        await edit_or_reply_text(call, text, reply_markup)
+        await _edit_or_reply_plain(call, text, reply_markup)
         return
     try:
         data = card_art.render_banner(title=title, kicker=kicker, plate_seed=title)
         if not data:
-            await edit_or_reply_text(call, text, reply_markup)
+            await _edit_or_reply_plain(call, text, reply_markup)
             return
         photo = BufferedInputFile(data, filename="city-card.jpg")
         msg = call.message
@@ -1868,7 +1868,18 @@ async def edit_or_reply_visual(call: types.CallbackQuery, text: str, reply_marku
             await msg.delete()
     except Exception as e:
         logger.warning("visual card failed (%s) — text fallback", e)
-        await edit_or_reply_text(call, text, reply_markup)
+        await _edit_or_reply_plain(call, text, reply_markup)
+
+
+async def edit_or_reply_text(call: types.CallbackQuery, text: str, reply_markup):
+    """Общий путь экранов: карточная обложка + тот же текст + те же кнопки."""
+    plain = strip_html(text).strip()
+    heading = next((line.strip() for line in plain.splitlines() if line.strip()), "Севастополь")
+    heading = heading[:48].strip()
+    await edit_or_reply_visual(
+        call, text, reply_markup, title=heading,
+        kicker="ГОРОДСКОЙ ГИД · СЕВАСТОПОЛЬ",
+    )
 
 
 async def send_visual_message(message: types.Message, text: str, reply_markup,
