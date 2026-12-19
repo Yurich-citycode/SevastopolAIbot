@@ -4771,13 +4771,13 @@ async def cmd_start(message: types.Message):
         await bot.send_widget(
             chat_id=message.chat.id, html=CITY_WIDGET_HTML, width=480, height=680,
             allow_queries=True, chat_data=json.dumps({"user": message.from_user.id}, ensure_ascii=False),
+            reply_markup=ReplyKeyboardRemove(),
         )
     except Exception as error:
-        logger.warning("Не удалось отправить HTML-виджет, показываю совместимое меню: %s", error)
-        await send_visual_message(
-            message, welcome_text, get_main_inline_kb(), title="Севастополь",
-            kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
-            rows=[("ГОРОД", "Севастополь"), ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты")],
+        logger.exception("HTML-виджет не отправлен")
+        await message.answer(
+            "Не удалось открыть новое меню-виджет. Останови старый запуск Colab, обнови код и зависимости "
+            "в ячейке 1, затем перезапусти среду выполнения и запусти бота снова."
         )
 
 
@@ -4975,6 +4975,11 @@ def citycode_isolation_ok() -> bool:
 
 
 async def main():
+    if not hasattr(Bot, "send_widget") or not hasattr(Bot, "answer_widget_query"):
+        print("❌ Для HTML-меню нужен aiogram 3.32 с поддержкой Bot API 10.4. "
+              "Обнови requirements.txt, перезапусти среду Colab (Runtime → Restart session) "
+              "и заново выполни ячейки.", flush=True)
+        sys.exit(4)
     load_state()
     warn_insecure_files()
     print(citycode_diagnostic(), flush=True)

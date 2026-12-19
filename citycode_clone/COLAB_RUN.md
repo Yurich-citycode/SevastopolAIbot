@@ -27,7 +27,11 @@ else:
 BOT_DIR = REPO_DIR / "citycode_clone"
 os.chdir(BOT_DIR)
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"], check=True)
-print("Код готов:", BOT_DIR)
+# В уже использовавшемся Colab ядро может держать старый aiogram в памяти.
+import aiogram
+if not hasattr(aiogram.Bot, "send_widget"):
+    raise RuntimeError("Перезапусти среду Colab: Runtime → Restart session, затем выполни ячейки 1–4 заново")
+print("Код готов:", BOT_DIR, "aiogram:", aiogram.__version__)
 ```
 
 ## Ячейка 2 — настройки изолированного тестового запуска
