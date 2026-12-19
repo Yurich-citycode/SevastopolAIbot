@@ -4773,11 +4773,18 @@ async def cmd_start(message: types.Message):
             allow_queries=True, chat_data=json.dumps({"user": message.from_user.id}, ensure_ascii=False),
             reply_markup=ReplyKeyboardRemove(),
         )
-    except Exception as error:
-        logger.exception("HTML-виджет не отправлен")
-        await message.answer(
-            "Не удалось открыть новое меню-виджет. Останови старый запуск Colab, обнови код и зависимости "
-            "в ячейке 1, затем перезапусти среду выполнения и запусти бота снова."
+    except Exception:
+        logger.exception("HTML-виджет недоступен; возвращаю штатное меню бота")
+        # Telegram currently rejects sendWidget for this bot, so preserve the proven
+        # interaction path instead of leaving /start with an error message.
+        await message.answer("Панель управления загружена 👇", reply_markup=main_reply_keyboard)
+        await send_visual_message(
+            message, welcome_text, get_main_inline_kb(), title="Севастополь",
+            kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+            rows=[
+                ("ГОРОД", "Севастополь"),
+                ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты"),
+            ],
         )
 
 
