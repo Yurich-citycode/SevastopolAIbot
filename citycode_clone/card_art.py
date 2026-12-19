@@ -644,6 +644,47 @@ def render_event_card(event: dict, index: int = 0, total: int = 0) -> bytes | No
         return None
 
 
+def render_banner(title: str, kicker: str = "ГОРОДСКОЙ ГИД",
+                  plate_seed: str = "") -> bytes | None:
+    """Небольшой горизонтальный баннер для Telegram-экранов и меню.
+
+    Контент и действия остаются в исходном сообщении; баннер только задаёт
+    визуальную иерархию и не дублирует/не заменяет текст сообщения.
+    """
+    try:
+        w, h, art_h = 1080, 620, 430
+        card = _paper(w, h)
+        try:
+            plate = _load_plate(plate_seed or title, w, art_h)
+        except Exception:
+            plate = None
+        if plate is not None:
+            card.paste(plate, (0, 0))
+            # мягкий светлый переход к редакционной подписи
+            grad = Image.new("RGBA", (w, 120), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(grad)
+            for y in range(120):
+                a = int(248 * (y / 119) ** 1.4)
+                gd.line([(0, y), (w, y)], fill=(CREAM[0], CREAM[1], CREAM[2], a))
+            card.paste(Image.new("RGB", (w, 120), CREAM), (0, art_h - 60), grad.split()[3])
+        d = ImageDraw.Draw(card)
+        # компактная марка поверх фото
+        d.rounded_rectangle([54, 44, 470, 98], radius=27, fill=(17, 19, 21))
+        d.ellipse([75, 63, 91, 79], fill=(244, 123, 53))
+        d.text((108, 56), "CITY CODE  /  SEVASTOPOL", font=font("mono_b", 19), fill=(245, 243, 237))
+        # типографская нижняя плашка
+        d.line([(58, 466), (w - 58, 466)], fill=(196, 184, 166), width=2)
+        d.text((58, 486), _short(kicker.upper(), 54), font=font("mono_b", 18), fill=TERRA)
+        title_font = font("xl", 62 if len(title) < 18 else 50)
+        lines = _wrap(d, title, title_font, w - 120, limit=1)
+        d.text((58, 520), lines[0] if lines else title, font=title_font, fill=INK)
+        buf = io.BytesIO()
+        card.save(buf, format="JPEG", quality=88, optimize=True, progressive=True)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 def render_cover(title: str, subtitle: str = "", kicker: str = "",
                  facts: list[tuple[str, str]] | None = None,
                  plate_seed: str = "") -> bytes | None:

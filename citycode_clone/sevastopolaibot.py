@@ -725,7 +725,24 @@ async def _citycode_callback(call: types.CallbackQuery, state: FSMContext, data:
     is_partner = cc_partner_of(user_id) is not None
 
     async def show(text: str, kb) -> None:
-        await edit_or_reply_text(call, text, kb)
+        visual_titles = {
+            "menu": "CITY CODE",
+            "passport": "Паспорт",
+            "rewards": "Вознаграждения",
+            "partners": "Партнёры",
+            "p": "Партнёр",
+            "blogger": "Кабинет блогера",
+            "partner": "Кабинет партнёра",
+            "admin": "Администрирование",
+            "adm_partners": "Партнёры",
+            "adm_bloggers": "Блогеры",
+            "adm_txns": "Покупки",
+            "adm_finance": "Финансы",
+        }
+        await edit_or_reply_visual(
+            call, text, kb, title=visual_titles.get(action, "CITY CODE"),
+            kicker="CITY CODE · СЕВАСТОПОЛЬ",
+        )
 
     # ── главное меню CITY CODE ──
     if action == "menu":
@@ -1823,6 +1840,53 @@ async def edit_or_reply_text(call: types.CallbackQuery, text: str, reply_markup)
             pass
 
 
+async def edit_or_reply_visual(call: types.CallbackQuery, text: str, reply_markup,
+                               *, title: str, kicker: str = "ГОРОДСКОЙ ГИД"):
+    """Карточный вариант существующего экрана; текст и keyboard остаются прежними.
+
+    Визуал — только обложка. При длинной подписи, ошибке рендера или ошибке
+    Telegram возвращаемся к прежнему текстовому экрану.
+    """
+    if len(text) > 980:
+        await edit_or_reply_text(call, text, reply_markup)
+        return
+    try:
+        data = card_art.render_banner(title=title, kicker=kicker, plate_seed=title)
+        if not data:
+            await edit_or_reply_text(call, text, reply_markup)
+            return
+        photo = BufferedInputFile(data, filename="city-card.jpg")
+        msg = call.message
+        if msg.photo:
+            await msg.edit_media(
+                media=InputMediaPhoto(media=photo, caption=text, parse_mode="HTML"),
+                reply_markup=reply_markup,
+            )
+        else:
+            await msg.answer_photo(photo=photo, caption=text, reply_markup=reply_markup,
+                                   parse_mode="HTML")
+            await msg.delete()
+    except Exception as e:
+        logger.warning("visual card failed (%s) — text fallback", e)
+        await edit_or_reply_text(call, text, reply_markup)
+
+
+async def send_visual_message(message: types.Message, text: str, reply_markup,
+                              *, title: str, kicker: str = "ГОРОДСКОЙ ГИД"):
+    """Отправляет обложку с исходным сообщением; при сбое — исходный текст."""
+    if len(text) <= 980:
+        try:
+            data = card_art.render_banner(title=title, kicker=kicker, plate_seed=title)
+            if data:
+                return await message.answer_photo(
+                    photo=BufferedInputFile(data, filename="city-card.jpg"),
+                    caption=text, reply_markup=reply_markup, parse_mode="HTML",
+                )
+        except Exception as e:
+            logger.warning("visual message failed (%s) — text fallback", e)
+    return await message.answer(text, reply_markup=reply_markup, parse_mode="HTML")
+
+
 def yandex_maps_url(coords: str) -> str:
     return f"https://yandex.ru/maps/?text={urllib.parse.quote(coords.replace(' ', ''))}"
 
@@ -2158,7 +2222,10 @@ async def show_food_menu(call: types.CallbackQuery, state: FSMContext):
             [InlineKeyboardButton(text="⬅️ Назад", callback_data="main_menu")],
         ]
     )
-    await edit_or_reply_text(call, "Шо именно мы ищем? Выбирай категорию: 👇", kb)
+    await edit_or_reply_visual(
+        call, "Шо именно мы ищем? Выбирай категорию: 👇", kb,
+        title="Где поесть", kicker="МЕСТА · КАТАЛОГ",
+    )
 
 
 async def show_locations_menu(call: types.CallbackQuery):
@@ -2171,7 +2238,10 @@ async def show_locations_menu(call: types.CallbackQuery):
             [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")],
         ]
     )
-    await edit_or_reply_text(call, "Выбери интересующую категорию локаций: 👇", kb)
+    await edit_or_reply_visual(
+        call, "Выбери интересующую категорию локаций: 👇", kb,
+        title="Локации", kicker="ГОРОД · МЕСТА",
+    )
     await call.answer()
 
 
@@ -2183,7 +2253,10 @@ async def show_routes_menu(call: types.CallbackQuery):
             [InlineKeyboardButton(text="⬅️ В главное меню", callback_data="main_menu")],
         ]
     )
-    await edit_or_reply_text(call, "Выбери формат твоего трипа: 👇", kb)
+    await edit_or_reply_visual(
+        call, "Выбери формат твоего трипа: 👇", kb,
+        title="Маршруты", kicker="ПУТЬ · ГОРОД · ПОБЕРЕЖЬЕ",
+    )
     await call.answer()
 
 
@@ -2942,7 +3015,11 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
         log_action(call.from_user.id, call.from_user.username, "BTN_MAIN_MENU")
         award_activity_xp(call.from_user, "BTN_MAIN_MENU")
         await state.clear()
-        await edit_or_reply_text(call, "Выбирай категорию:", get_main_inline_kb())
+        await edit_or_reply_visual(
+            call, "Выбирай категорию:", get_main_inline_kb(),
+            title="Севастополь",
+            kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+        )
 
     elif data == "food_menu":
         log_action(call.from_user.id, call.from_user.username, "BTN_FOOD")
@@ -4563,7 +4640,10 @@ async def cmd_start(message: types.Message):
     await message.answer("Панель управления загружена 👇", reply_markup=main_reply_keyboard)
     if cc_note:
         welcome_text += cc_note
-    await message.answer(welcome_text, reply_markup=get_main_inline_kb())
+    await send_visual_message(
+        message, welcome_text, get_main_inline_kb(), title="Севастополь",
+        kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+    )
 
 
 @dp.message(F.text == "⬅️ Отмена")
