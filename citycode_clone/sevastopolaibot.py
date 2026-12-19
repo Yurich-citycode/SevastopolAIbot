@@ -4630,6 +4630,86 @@ async def _try_owner_invite(message: types.Message) -> bool:
     return True
 
 
+CITY_WIDGET_HTML = r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+:root{color-scheme:light dark}*{box-sizing:border-box}body{margin:0;padding:20px;font:15px/1.45 system-ui,-apple-system,sans-serif;color:var(--tg-theme-text-color,#f4f1e8);background:linear-gradient(145deg,#143b42,var(--tg-theme-bg-color,#102b31) 72%)}.brand{font-size:11px;letter-spacing:.18em;color:#a9c9bd}.hero{font-size:28px;font-weight:750;margin:5px 0 3px}.sub{color:var(--tg-theme-hint-color,#a9bbb5);margin-bottom:18px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.tile,.tab{border:1px solid #ffffff24;border-radius:15px;background:#ffffff0d;color:inherit;padding:13px;text-align:left}.tile b{display:block;font-size:15px}.tile small{color:var(--tg-theme-hint-color,#a9bbb5)}.tabs{display:flex;gap:7px;overflow:auto;margin:0 -2px 13px}.tab{white-space:nowrap;padding:9px 12px}.tab.on{background:#c1a46b;color:#172c2d}.content{border-radius:16px;background:#ffffff0b;padding:15px;min-height:100px}.title{font-size:20px;font-weight:700}.row{padding:10px 0;border-bottom:1px solid #ffffff1a}.action{margin-top:14px;width:100%;border:0;border-radius:12px;padding:12px;background:#c1a46b;color:#172c2d;font-weight:700}.passport{display:block;margin-top:15px;color:var(--tg-theme-link-color,#a9d2c5);text-decoration:none}
+</style><div class="brand">CITY CODE · СЕВАСТОПОЛЬ</div><div class="hero">Город ближе</div><div class="sub">Твой городской гид · 44°36′N 33°31′E</div><div id="app"></div><script>
+const sections=[['home','⌂','Главная'],['food','🍽','Где поесть'],['locations','⌖','Локации'],['events','✦','События'],['routes','↗','Маршруты'],['map','◉','Живая карта'],['code','◆','CITY CODE']];let page='home';const info={home:['Твой Севастополь','Выбери, что хочется открыть.'],food:['Где поесть','Кофе · Рестораны · Кафе · Пекарни · Кондитерские · Доставки'],locations:['Локации','Открой места города и сохрани идеи для прогулки.'],events:['События','Афиша и события города.'],routes:['Маршруты','Городские маршруты и прогулки.'],map:['Живая карта','Карта города и интересные точки рядом.'],code:['CITY CODE','Привилегии, партнёры и городское сообщество.']};let current={kind:'',group:'',offset:0};function req(data){return TelegramWidget.request(data).then(r=>{if(!r.result)throw Error('empty');return JSON.parse(r.result)}).catch(()=>({error:'Не удалось загрузить. Попробуй ещё раз.'}))}function esc(s){return String(s||'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]))}function safeurl(s){try{const u=new URL(s);return ['https:','http:'].includes(u.protocol)?u.href:''}catch(e){return ''}}function catalog(kind,group='',offset=0){current={kind,group,offset};req(`list:${kind}:${group||'-'}:${offset}`).then(renderCatalog)}function renderCatalog(d){const root=document.getElementById('body');if(!root)return;if(d.error){root.innerHTML=`<div class="row">${esc(d.error)}</div>`;return}let html=(d.groups||[]).map(g=>`<button class="tab" data-group="${esc(g.id)}">${esc(g.name)}</button>`).join('');html+='<div class="content">'+(d.items||[]).map(x=>`<div class="row"><div class="title">${esc(x.title)}</div><div>${esc(x.description)}</div>${x.extra?`<small>${esc(x.extra)}</small>`:''}${safeurl(x.map)?`<button class="action" data-link="${esc(safeurl(x.map))}">🗺 Открыть карту</button>`:''}${safeurl(x.url)?`<button class="action" data-link="${esc(safeurl(x.url))}">🌐 Открыть ссылку</button>`:''}</div>`).join('')+(!d.items?.length?'<div class="row">Пока нет записей в этом разделе.</div>':'')+'</div>';if(d.total>0)html+=`<div class="grid"><button class="tab" data-offset="${Math.max(0,d.offset-2)}" ${d.offset===0?'disabled':''}>← Назад</button><button class="tab" data-offset="${d.offset+2}" ${d.offset+2>=d.total?'disabled':''}>Далее →</button></div>`;root.innerHTML=html;root.querySelectorAll('[data-group]').forEach(b=>b.onclick=()=>catalog(current.kind,b.dataset.group,0));root.querySelectorAll('[data-offset]').forEach(b=>b.onclick=()=>catalog(current.kind,current.group,+b.dataset.offset));root.querySelectorAll('[data-link]').forEach(b=>b.onclick=()=>TelegramWidget.openLink(b.dataset.link))}function draw(){const tabs=sections.slice(1).map(x=>`<button class="tab ${page===x[0]?'on':''}" data-page="${x[0]}">${x[1]} ${x[2]}</button>`).join('');let body=page==='home'?`<div class="grid">${sections.slice(1).map(x=>`<button class="tile" data-page="${x[0]}"><b>${x[1]} ${x[2]}</b><small>${info[x[0]][1]}</small></button>`).join('')}</div>`:`<div class="content"><div class="title">${info[page][0]}</div><div class="row">${info[page][1]}</div></div><div id="body"></div>`;document.getElementById('app').innerHTML=`<div class="tabs">${tabs}</div>${body}<a class="passport" href="#" id="passport">🛂 Открыть City Passport →</a>`;document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;draw();if(page!=='home')catalog(page==='food'?'food':page==='locations'?'locations':page==='routes'?'routes':page==='events'?'events':page==='map'?'map':'code')});document.getElementById('passport').onclick=e=>{e.preventDefault();req('passport').then(d=>renderCatalog({items:[d],total:0}))}}draw();
+</script>"""
+
+
+@dp.widget_query()
+async def city_widget_query(query: types.WidgetQuery):
+    # Widget requests are deliberately allow-listed; they cannot invoke arbitrary callbacks.
+    action = query.data
+    if action == "passport":
+        create_passport_if_not_exists(query.from_user)
+        log_action(query.from_user.id, query.from_user.username, "PASSPORT_OPEN")
+        expire_memberships()
+        text, _markup = build_passport_view(query.from_user.id)
+        result = {"title": "City Passport", "description": re.sub(r"<[^>]+>", "", text)}
+        await bot.answer_widget_query(query.id, data=json.dumps(result, ensure_ascii=False)[:1000])
+        return
+    match = re.fullmatch(r"list:(food|locations|routes|events|map|code):([\w-]{1,32}):(\d{1,4})", action)
+    if not match:
+        await bot.answer_widget_query(query.id, data=json.dumps({"error": "Раздел не найден."}, ensure_ascii=False))
+        return
+    kind, group, offset = match.group(1), match.group(2), int(match.group(3))
+    if offset > 1000:
+        offset = 1000
+    if kind == "food":
+        group_map = {"coffee": "Кофе", "rest": "Рестораны", "cafe": "Кафе", "bakery": "Пекарни", "sweets": "Кондитерские", "delivery": "Доставки"}
+        groups = [{"id": key, "name": name} for key, name in group_map.items()]
+        if group == "-":
+            group = "coffee"
+        if group not in group_map:
+            rows = []
+        else:
+            rows = get_places_from_sheet(group_map[group])
+    elif kind in ("locations", "routes"):
+        sheet = "Локации" if kind == "locations" else "Маршруты"
+        rows = get_places_from_sheet(sheet)
+        cats = sorted({pick(r, "Категория") for r in rows if pick(r, "Категория")})
+        groups = [{"id": f"g{i}", "name": c} for i, c in enumerate(cats)]
+        if group == "-":
+            group = "g0" if cats else "-"
+        if group.startswith("g") and group[1:].isdigit() and int(group[1:]) < len(cats):
+            rows = [r for r in rows if pick(r, "Категория") == cats[int(group[1:])]]
+        else:
+            rows = []
+    elif kind == "events":
+        groups = []
+        rows = events_hub.get_approved_upcoming_events(EVENTS_HUB, get_places_from_sheet("События"))
+    elif kind == "map":
+        rows = [r for sheet in ("Локации", "Где поесть") for r in get_places_from_sheet(sheet)]
+        rows = [r for r in rows if pick(r, "Координаты")]
+        groups = []
+    elif kind == "code":
+        create_passport_if_not_exists(query.from_user)
+        text, _markup = build_club_view(query.from_user.id)
+        clean = re.sub(r"<[^>]+>", "", text)
+        await bot.answer_widget_query(query.id, data=json.dumps({"items": [{"title": "CITY CODE", "description": clean[:700]}], "offset": 0, "total": 0}, ensure_ascii=False))
+        return
+    else:
+        groups = []
+        rows = []
+    items = []
+    for row in rows[offset:offset + 2]:
+        title = clean_field(str(row.get("title") or "") if kind == "events" else pick(row, "Название", default="Без названия"))
+        desc = clean_field(str(row.get("description") or "") if kind == "events" else pick(row, "Описание", "Анонс", "Краткое описание"))[:180]
+        coords = pick(row, "Координаты")
+        map_url = yandex_maps_url(coords) if coords else clean_url(pick(row, "Ссылка на карту"))
+        url = clean_url(str(row.get("buy_url") or "") if kind == "events" else pick(row, "Сайт", "Ссылка", "Билеты"))
+        extra = " · ".join(x for x in ((str(row.get("date") or "") + " " + str(row.get("time") or "")).strip() if kind == "events" else pick(row, "Адрес", "Ориентир"), pick(row, "Длина/Время"), pick(row, "Сложность")) if x)[:120]
+        items.append({"title": title[:100], "description": desc, "extra": extra, "map": map_url, "url": url})
+    payload = {"groups": groups, "items": items, "offset": offset, "total": len(rows)}
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    # Keep within Telegram's 1024-byte widget-query answer limit.
+    while len(encoded.encode("utf-8")) > 1000 and len(items) > 1:
+        items.pop()
+        encoded = json.dumps({**payload, "items": items}, ensure_ascii=False, separators=(",", ":"))
+    await bot.answer_widget_query(query.id, data=encoded)
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     # Код приглашения владельца: /start CC-2AFH-PFBZ
@@ -4685,17 +4765,20 @@ async def cmd_start(message: types.Message):
         "и расскажу, что происходит в городе. \n\n"
         "Выбирай, что тебя интересует:"
     )
-    await message.answer("Панель управления загружена 👇", reply_markup=main_reply_keyboard)
     if cc_note:
         welcome_text += cc_note
-    await send_visual_message(
-        message, welcome_text, get_main_inline_kb(), title="Севастополь",
-        kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
-        rows=[
-            ("ГОРОД", "Севастополь"),
-            ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты"),
-        ],
-    )
+    try:
+        await bot.send_widget(
+            chat_id=message.chat.id, html=CITY_WIDGET_HTML, width=480, height=680,
+            allow_queries=True, chat_data=json.dumps({"user": message.from_user.id}, ensure_ascii=False),
+        )
+    except Exception as error:
+        logger.warning("Не удалось отправить HTML-виджет, показываю совместимое меню: %s", error)
+        await send_visual_message(
+            message, welcome_text, get_main_inline_kb(), title="Севастополь",
+            kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+            rows=[("ГОРОД", "Севастополь"), ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты")],
+        )
 
 
 @dp.message(F.text == "⬅️ Отмена")
