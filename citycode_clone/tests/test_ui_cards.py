@@ -32,6 +32,18 @@ class BannerTests(unittest.TestCase):
                     self.assertEqual(image.format, "JPEG")
                     self.assertEqual(image.size, (1080, 620))
 
+    def test_widget_card_contains_structured_rows(self):
+        data = card_art.render_widget_card(
+            "Севастополь", "ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+            [("ГОРОД", "Севастополь"),
+             ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты")],
+            plate_seed="Севастополь",
+        )
+        self.assertIsNotNone(data)
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertEqual(image.format, "JPEG")
+            self.assertEqual(image.size, (1080, 1120))
+
     def test_unavailable_art_returns_none_not_crash(self):
         original = card_art._load_plate
         try:

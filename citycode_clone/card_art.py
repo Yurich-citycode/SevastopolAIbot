@@ -685,6 +685,51 @@ def render_banner(title: str, kicker: str = "ГОРОДСКОЙ ГИД",
         return None
 
 
+def render_widget_card(title: str, kicker: str, rows: list[tuple[str, str]],
+                       plate_seed: str = "") -> bytes | None:
+    """Информационная Telegram-карточка: hero + компактные пары данных.
+
+    Статичная графика оформляет только данные, переданные вызывающим кодом;
+    интерактивность остаётся у inline-кнопок Telegram под сообщением.
+    """
+    try:
+        w, h, art_h = 1080, 1120, 470
+        card = _paper(w, h)
+        try:
+            plate = _load_plate(plate_seed or title, w, art_h)
+        except Exception:
+            plate = None
+        if plate is not None:
+            card.paste(plate, (0, 0))
+            # Тёмная плашка бренда поверх фото
+            d0 = ImageDraw.Draw(card)
+            d0.rounded_rectangle([52, 42, 500, 104], radius=31, fill=(17, 19, 21))
+            d0.ellipse([76, 65, 94, 83], fill=(244, 123, 53))
+            d0.text((112, 57), "CITY CODE  /  SEVASTOPOL", font=font("mono_b", 21), fill=(245, 243, 237))
+        d = ImageDraw.Draw(card)
+        d.line([(58, 500), (w - 58, 500)], fill=(196, 184, 166), width=2)
+        d.text((58, 524), _short(kicker.upper(), 58), font=font("mono_b", 19), fill=TERRA)
+        title_font = font("xl", 62 if len(title) < 20 else 50)
+        title_lines = _wrap(d, title, title_font, w - 116, limit=1)
+        d.text((58, 565), title_lines[0] if title_lines else title, font=title_font, fill=INK)
+        y = 690
+        for label, value in rows[:3]:
+            d.line([(58, y), (w - 58, y)], fill=(221, 212, 199), width=2)
+            d.text((66, y + 24), _short(str(label).upper(), 22), font=font("mono_b", 18), fill=DIM)
+            value_font = font("bold", 28 if len(str(value)) < 34 else 23)
+            wrapped = _wrap(d, str(value), value_font, w - 470, limit=2)
+            for line_no, line in enumerate(wrapped):
+                d.text((390, y + 20 + line_no * 37), line, font=value_font, fill=INK)
+            y += 116
+        d.line([(58, y), (w - 58, y)], fill=(221, 212, 199), width=2)
+        d.text((58, h - 55), "@SevastopolAiBot  ·  Севастополь", font=font("mono", 16), fill=DIM)
+        buf = io.BytesIO()
+        card.save(buf, format="JPEG", quality=88, optimize=True, progressive=True)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 def render_cover(title: str, subtitle: str = "", kicker: str = "",
                  facts: list[tuple[str, str]] | None = None,
                  plate_seed: str = "") -> bytes | None:

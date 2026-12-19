@@ -1824,7 +1824,35 @@ def parse_foodnear(data: str):
     return parts[1], "_".join(parts[2:-1]), int(parts[-1])
 
 
+def style_inline_markup(markup):
+    """Добавляет нативные стили Bot API 9.4, не меняя текст и действие кнопки."""
+    if not isinstance(markup, InlineKeyboardMarkup):
+        return markup
+    rows = []
+    for row in markup.inline_keyboard:
+        styled_row = []
+        for button in row:
+            if button.style:
+                styled_row.append(button)
+                continue
+            label = (button.text or "").strip().lower()
+            if any(word in label for word in ("удалить", "отклонить", "отмена", "✖", "убрать")):
+                style = "danger"
+            elif any(word in label for word in ("проверить", "подтвердить", "сохранить", "принять", "✅")):
+                style = "success"
+            elif any(word in label for word in ("назад", "меню", "списком", "◀", "▶", "вперед", "вперёд")):
+                style = None
+            elif button.callback_data or button.url or button.web_app:
+                style = "primary"
+            else:
+                style = None
+            styled_row.append(button.model_copy(update={"style": style}) if style else button)
+        rows.append(styled_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def _edit_or_reply_plain(call: types.CallbackQuery, text: str, reply_markup):
+    reply_markup = style_inline_markup(reply_markup)
     msg = call.message
     try:
         if msg.photo:
@@ -1847,6 +1875,7 @@ async def edit_or_reply_visual(call: types.CallbackQuery, text: str, reply_marku
     Визуал — только обложка. При длинной подписи, ошибке рендера или ошибке
     Telegram возвращаемся к прежнему текстовому экрану.
     """
+    reply_markup = style_inline_markup(reply_markup)
     if len(text) > 980:
         await _edit_or_reply_plain(call, text, reply_markup)
         return
@@ -1883,11 +1912,16 @@ async def edit_or_reply_text(call: types.CallbackQuery, text: str, reply_markup)
 
 
 async def send_visual_message(message: types.Message, text: str, reply_markup,
-                              *, title: str, kicker: str = "ГОРОДСКОЙ ГИД"):
-    """Отправляет обложку с исходным сообщением; при сбое — исходный текст."""
+                              *, title: str, kicker: str = "ГОРОДСКОЙ ГИД",
+                              rows: list[tuple[str, str]] | None = None):
+    """Отправляет карточку с исходным сообщением; при сбое — исходный текст."""
+    reply_markup = style_inline_markup(reply_markup)
     if len(text) <= 980:
         try:
-            data = card_art.render_banner(title=title, kicker=kicker, plate_seed=title)
+            if rows:
+                data = card_art.render_widget_card(title, kicker, rows, plate_seed=title)
+            else:
+                data = card_art.render_banner(title=title, kicker=kicker, plate_seed=title)
             if data:
                 return await message.answer_photo(
                     photo=BufferedInputFile(data, filename="city-card.jpg"),
@@ -2602,6 +2636,7 @@ async def send_share_card(call: types.CallbackQuery, payload: str):
 
 
 async def _send_carousel_page(call, text, markup, photo_url):
+    markup = style_inline_markup(markup)
     msg = call.message
     try:
         if photo_url and msg.photo:
@@ -2712,6 +2747,7 @@ async def show_subcategory_places(call: types.CallbackQuery, state: FSMContext, 
 
 
 async def send_card(call, text, markup, photo_url):
+    markup = style_inline_markup(markup)
     try:
         if photo_url:
             await call.message.answer_photo(photo=photo_url, caption=text, reply_markup=markup, parse_mode="HTML")
@@ -2853,6 +2889,7 @@ async def _random_carousel_route(call: types.CallbackQuery, state: FSMContext, c
 
 
 async def send_message_card(message: types.Message, text, markup, photo_url, reply_keyboard=None):
+    markup = style_inline_markup(markup)
     try:
         if photo_url:
             await message.answer_photo(
@@ -4654,6 +4691,10 @@ async def cmd_start(message: types.Message):
     await send_visual_message(
         message, welcome_text, get_main_inline_kb(), title="Севастополь",
         kicker="ГОРОДСКОЙ ГИД · 44°36′N 33°31′E",
+        rows=[
+            ("ГОРОД", "Севастополь"),
+            ("РАЗДЕЛЫ", "Где поесть · Локации · События · Маршруты"),
+        ],
     )
 
 
