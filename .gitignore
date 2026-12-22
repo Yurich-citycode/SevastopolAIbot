@@ -6,6 +6,12 @@ Thumbs.db
 .env.*
 !.env.example
 bot_state.json
+route_data.sqlite3
+route_data.sqlite3-*
+*.sqlite3
+*.sqlite3-*
+*.db-wal
+*.db-shm
 backups/
 *.json.tmp
 

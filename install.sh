@@ -49,7 +49,8 @@ mkdir -p "$APP_DIR" "$DATA_DIR/backups"
 if [ "$SRC_DIR" != "$APP_DIR" ]; then
   find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +
   tar -C "$SRC_DIR" --exclude=.git --exclude=.venv --exclude=__pycache__ --exclude=.env \
-      --exclude=bot_state.json --exclude='bot_state.json.*' --exclude=backups -cf - . | tar -C "$APP_DIR" -xf -
+      --exclude=bot_state.json --exclude='bot_state.json.*' --exclude='*.sqlite3*' \
+      --exclude=backups -cf - . | tar -C "$APP_DIR" -xf -
 fi
 if [ -f "$SRC_DIR/bot_state.json" ] && [ ! -f "$DATA_DIR/bot_state.json" ]; then
   install -m 600 "$SRC_DIR/bot_state.json" "$DATA_DIR/bot_state.json"
@@ -95,6 +96,7 @@ else
     echo "TG_TOKEN=$TOKEN"
     echo "ADMIN_ID=$ADMIN"
     echo "STATE_FILE=$DATA_DIR/bot_state.json"
+    echo "ROUTE_DB_FILE=$DATA_DIR/route_data.sqlite3"
     echo "BACKUP_DIR=$DATA_DIR/backups"
     echo "# Места в клубе и «Основатели» меняются прямо в боте: /seats 45, /founders on"
     echo "CLUB_SEATS_OPEN=0"

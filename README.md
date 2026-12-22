@@ -416,7 +416,7 @@ Overpass. Подробности — в `alive-maps-service/README.md`.
 - 📊 `/admin` — моя статистика: пользователи, паспорта, действия и свежесть кэша.
 - 🔑 City Code: `/club` и кнопка в паспорте — цена, места и «✋ Хочу в клуб». Пока мест нет, это лист ожидания (Проводники 800+ XP — первыми). Мне приходит уведомление.
 - 🗑 Данные: раз в сутки бот удаляет тех, кто не заходил больше года; у плативших оставляет обезличенный след оплаты на 5 лет. По просьбе человека — `/forget user_id`.
-- 💾 Бэкап: раз в сутки копия состояния в `BACKUP_DIR` (14 последних); `/backup` присылает файл мне в Telegram.
+- 💾 Бэкап: раз в сутки копии `bot_state.json` и SQLite маршрутов в `BACKUP_DIR` (14 последних); `/backup` присылает JSON-состояние мне в Telegram.
 
 ### Мои команды владельца (полный список — `/help_admin`)
 
@@ -442,3 +442,12 @@ Overpass. Подробности — в `alive-maps-service/README.md`.
 ротацию через @BotFather `/revoke`, Docker volume для `STATE_FILE`, systemd
 `EnvironmentFile`, `wrangler secret put`, Vault / Doppler / SOPS / GitHub
 Secrets в **[SECURITY.md](SECURITY.md)**.
+
+## City Routes 2.0
+
+Обновлённый каталог, постоянные ID, GPS/QR check-in, прогресс и XP, пользовательские материалы и модерация встроены в основной root-бот. Пользовательские события хранятся в durable SQLite рядом с `STATE_FILE`; редакционные данные читаются существующим Google Sheets cache. TEST-бот не заменяет основной.
+
+- Редактору и администратору: [инструкция маршрутов](docs/МАРШРУТЫ-ТОЧКИ.md)
+- Карта компонентов, проверки и ограничения rollout: [City Routes 2.0](docs/city_routes/README.md) и [приёмка](docs/city_routes/ACCEPTANCE.md)
+- Безопасная подготовка отдельной копии XLSX: `python tools/prepare_routes20_workbook.py "Sevastopol AI База.xlsx" --out "Sevastopol AI База_CITY_ROUTES_2.0.xlsx"`
+- Администратору: `/routes_pending`, `/routeqr ROUTE_ID POINT_ID`, `/routeqr_installed QR_CODE_ID`, `/routeqr_revoke QR_CODE_ID`

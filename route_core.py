@@ -159,29 +159,43 @@ def load_points(rows: list[dict]) -> dict[str, list[dict]]:
     потому что в таблице люди пишут по-разному.
     """
     by_route: dict[str, list[dict]] = {}
+    seen_point_ids: set[str] = set()
     for row in rows or []:
         rid = _s(row, "Route_ID", "Route ID", "Маршрут_ID", "Маршрут")
         title = _s(row, "Название", "Наименование", "Точка")
-        if not rid or not title:
+        point_id = _s(row, "Point_ID", "Point ID")
+        point_status = _s(row, "Статус", "Status").lower()
+        if point_status and point_status not in {"published", "active", "опубликована", "активна"}:
+            continue
+        # Never derive identifiers from row order: moving a spreadsheet row must not
+        # change a point's identity or detach progress/check-ins.
+        if not rid or not title or not point_id or len(point_id.encode("utf-8")) > 40:
             continue
 
+        lat_raw = _s(row, "Широта", "Latitude", "Lat")
+        lon_raw = _s(row, "Долгота", "Longitude", "Lon", "Lng")
         lat = _f(row, "Широта", "Latitude", "Lat", default=0.0)
         lon = _f(row, "Долгота", "Longitude", "Lon", "Lng", default=0.0)
-        if not lat or not lon:
+        coordinates_present = bool(lat_raw and lon_raw)
+        if not coordinates_present:
             # запасной путь: одна колонка «Координаты» через запятую
             lat2, lon2 = _latlon(_s(row, "Координаты", "Координаты_точки"))
             if lat2 is not None and lon2 is not None:
                 lat, lon = lat2, lon2
-        if not lat or not lon:
-            # точка без координат не может принимать чек-ины — пропускаем
+                coordinates_present = True
+        if not coordinates_present or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            # Некорректные координаты нельзя публиковать для GPS-check-in.
             continue
+        if point_id in seen_point_ids:
+            continue
+        seen_point_ids.add(point_id)
 
         radius = int(_f(row, "Радиус_Checkin_м", "Радиус", "Радиус_м",
                         default=DEFAULT_RADIUS_M) or DEFAULT_RADIUS_M)
         radius = max(MIN_RADIUS_M, min(MAX_RADIUS_M, radius))
 
         by_route.setdefault(rid, []).append({
-            "point_id": _s(row, "Point_ID", "Point ID", "ID", default=f"{rid}-{len(by_route.get(rid, [])) + 1}"),
+            "point_id": point_id,
             "route_id": rid,
             "order": int(_f(row, "Порядок", "Номер", default=0) or 0),
             "title": title,

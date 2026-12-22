@@ -19,6 +19,8 @@ TEST_ADMIN_ID = "100500"
 TEST_TOKEN = "123456789:TESTONLY-not-a-real-token"
 os.environ["ADMIN_ID"] = TEST_ADMIN_ID
 os.environ["TG_TOKEN"] = TEST_TOKEN
+_TEST_DATA_DIR = tempfile.mkdtemp(prefix="route-bot-tests-")
+os.environ["ROUTE_DB_FILE"] = os.path.join(_TEST_DATA_DIR, "route_data.sqlite3")
 
 import sevastopolaibot as bot  # noqa: E402
 
@@ -1031,10 +1033,15 @@ async def t_forget():
 check("/forget удаляет", "удалены" in asyncio.run(t_forget()) and 740004 not in bot.PASSPORTS)
 _bdir = tempfile.mkdtemp()
 bot.BACKUP_DIR = _bdir
+bot.route_store()  # initialize the SQLite layer before testing the paired backup
 for d in range(16):
     bot.backup_state(datetime(2026, 1, 1) + timedelta(days=d))
 files = sorted(os.listdir(_bdir))
-check("бэкап: хранится 14 последних", len(files) == 14 and files[-1] == "bot_state-2026-01-16.json", str(files[:2]))
+json_backups = sorted(f for f in files if f.startswith("bot_state-") and f.endswith(".json"))
+route_backups = sorted(f for f in files if f.startswith("route_data-") and f.endswith(".sqlite3"))
+check("бэкап: 14 JSON + 14 SQLite", len(json_backups) == 14 and len(route_backups) == 14
+      and json_backups[-1] == "bot_state-2026-01-16.json"
+      and route_backups[-1] == "route_data-2026-01-16.sqlite3", str(files[:2]))
 
 
 # ── Итог ─────────────────────────────────────────────────────────────────

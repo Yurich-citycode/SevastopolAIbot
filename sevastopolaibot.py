@@ -42,6 +42,7 @@ import city_intel
 import db_health
 import events_hub
 import route_core
+from route_store import RouteStore
 
 # ────────────────────── конфигурация ──────────────────────
 
@@ -149,10 +150,38 @@ DB_REPORTS: list[dict] = []  # жалобы жителей «этого боль
 # ── маршруты 2.0: точки, прогресс, QR ──
 ROUTE_POINTS: dict[str, list[dict]] = {}  # {route_id: [точки из листа RoutePoints]}
 ROUTE_PROGRESS: dict[str, dict] = {}      # {"uid": {route_id: {visited, started_at, ...}}}
-ROUTE_QR: dict[str, dict] = {}            # {token: {route_id, point_id, status}}
+ROUTE_QR: dict[str, dict] = {}            # legacy import compatibility
+ROUTE_STORE: RouteStore | None = None
+_state_path = Path(STATE_FILE).expanduser()
+_default_route_db = ((_state_path.parent if _state_path.is_absolute() else BASE_DIR / _state_path.parent)
+                     / "route_data.sqlite3")
+ROUTE_DB_PATH = Path(env_str("ROUTE_DB_FILE", str(_default_route_db))).expanduser()
+ROUTE_XP_START = env_int("ROUTE_XP_START", 5)
+ROUTE_XP_POINT = env_int("ROUTE_XP_POINT", 20)
+ROUTE_XP_COMPLETE = env_int("ROUTE_XP_COMPLETE", 50)
+ROUTE_XP_APPROVED_PHOTO = env_int("ROUTE_XP_APPROVED_PHOTO", 15)
+ROUTE_XP_APPROVED_NOTE = env_int("ROUTE_XP_APPROVED_NOTE", 10)
+ROUTE_XP_START = 5 if ROUTE_XP_START is None else ROUTE_XP_START
+ROUTE_XP_POINT = 20 if ROUTE_XP_POINT is None else ROUTE_XP_POINT
+ROUTE_XP_COMPLETE = 50 if ROUTE_XP_COMPLETE is None else ROUTE_XP_COMPLETE
+ROUTE_XP_APPROVED_PHOTO = 15 if ROUTE_XP_APPROVED_PHOTO is None else ROUTE_XP_APPROVED_PHOTO
+ROUTE_XP_APPROVED_NOTE = 10 if ROUTE_XP_APPROVED_NOTE is None else ROUTE_XP_APPROVED_NOTE
 CHANNEL_ID = env_str("CHANNEL_ID", "@Sevastopol_AI")
 LAST_CACHE_UPDATE = None
 CACHE_LOCK = asyncio.Lock()
+
+
+def route_store() -> RouteStore | None:
+    """Open the durable route repository lazily; never place its data in Git."""
+    global ROUTE_STORE
+    if ROUTE_STORE is None:
+        try:
+            ROUTE_STORE = RouteStore(ROUTE_DB_PATH)
+        except Exception:
+            logger.exception("Route database is unavailable at %s", ROUTE_DB_PATH)
+            return None
+    return ROUTE_STORE
+
 
 FOOD_CATEGORIES = ["Кофе", "Рестораны", "Кафе", "Пекарни", "Кондитерские", "Доставки"]
 CAT_MAP = {
@@ -295,12 +324,23 @@ async def update_sheets_cache():
 
 
 def get_places_from_sheet(target_name: str) -> list[dict]:
-    """Отдаёт строки листа без того, что убрано в архив."""
+    """Cached editorial rows; explicit draft/archived routes stay out of public UI."""
     sheet = "Где поесть" if target_name in FOOD_CATEGORIES else target_name
     if target_name in FOOD_CATEGORIES:
         rows = [r for r in TABLE_CACHE.get("Где поесть", []) if str(r.get("Категория", "")).strip() == target_name]
     else:
         rows = list(TABLE_CACHE.get(target_name, []))
+    if target_name == "Маршруты":
+        public_rows = []
+        for row in rows:
+            status = str(pick(row, "Статус", "Status") or "").strip().lower()
+            if status and status != "published":
+                continue
+            if not status:
+                # Compatibility for the existing live sheet while it is migrated.
+                logger.debug("Legacy route without Status: %s", pick(row, "Название"))
+            public_rows.append(row)
+        rows = public_rows
     return db_health.filter_rows(rows, sheet, DB_ARCHIVE)
 
 
@@ -442,8 +482,23 @@ def key_matches(key: str, probe: str) -> bool:
 # ────────────────────── маршруты 2.0: XP и прогресс ──────────────────────
 
 def route_user_progress(user_id: int, route_id: str) -> dict:
-    """Запись прогресса человека по маршруту (создаётся при первом касании)."""
-    return route_core.ensure_entry(ROUTE_PROGRESS, user_id, route_id)
+    """Progress cache backed by SQLite; legacy JSON progress is retained/migrated."""
+    entry = route_core.ensure_entry(ROUTE_PROGRESS, user_id, route_id)
+    store = route_store()
+    if store:
+        try:
+            persisted = store.get_visited_points(user_id, route_id)
+            entry["visited"] = list(dict.fromkeys((entry.get("visited") or []) + persisted))
+            row = store.get_progress(user_id, route_id)
+            if row and row.get("started_at") and not entry.get("started_at"):
+                entry["started_at"] = row["started_at"]
+            if row:
+                entry["persisted_xp_total"] = int(row.get("xp_total") or 0)
+            if row and row.get("completed_at"):
+                entry["completed_awarded"] = True
+        except Exception:
+            logger.exception("Could not load persisted route progress")
+    return entry
 
 
 def cb_trim(prefix: str, key: str, tail: str = "", limit: int = 64) -> str:
@@ -534,7 +589,8 @@ def route_progress_text(user_id: int, item: dict) -> str:
     lines.append(f"{bar}  <b>{pr['points_done']} из {pr['points_total']}</b> точек")
 
     visited = set(entry.get("visited") or [])
-    earned = sum(int(x.get("amount") or 0) for x in (entry.get("xp_log") or []))
+    earned = max(sum(int(x.get("amount") or 0) for x in (entry.get("xp_log") or [])),
+                 int(entry.get("persisted_xp_total") or 0))
     if earned:
         lines.append(f"⚡ Набрано: <b>{earned}</b> XP")
     lines.append("")
@@ -565,10 +621,17 @@ def route_progress_kb(user_id: int, item: dict):
 
     rows = []
     if nxt:
+        tag = route_tag(item)
+        rows.append([InlineKeyboardButton(text=f"ℹ️ Точка: {nxt['title'][:32]}",
+            callback_data=f"rt_point|{tag}|{nxt['point_id']}")])
         rows.append([InlineKeyboardButton(
             text="🎯 Отметиться здесь",
-            callback_data=cb_trim(f"rt_ci|{route_tag(item)}", nxt["point_id"], limit=64),
+            callback_data=cb_trim(f"rt_ci|{tag}", nxt["point_id"], limit=64),
         )])
+        rows.append([
+            InlineKeyboardButton(text="📷 Добавить фото", callback_data=f"rt_contrib|photo|{tag}|{nxt['point_id']}"),
+            InlineKeyboardButton(text="📝 Заметка", callback_data=f"rt_contrib|note|{tag}|{nxt['point_id']}"),
+        ])
     rows.append([InlineKeyboardButton(text="📷 У меня QR-код", callback_data=f"rt_qr|{route_tag(item)}")])
     map_url = clean_url(pick(item, "Ссылка на карту"))
     if map_url:
@@ -583,61 +646,86 @@ def route_progress_kb(user_id: int, item: dict):
 # ────────────────────── маршруты 2.0: чек-ин ──────────────────────
 
 def route_checkin(user_id: int, username: str, item: dict, point_id: str,
-                  lat: float, lon: float) -> dict:
-    """Проверяет геопозицию и засчитывает точку.
-
-    Возвращает {ok, reason, distance_m, radius_m, xp, progress, point}.
-    Ничего не начисляет при отказе — но попытку пишет в лог, чтобы было видно
-    в аналитике, где люди буксуют.
-    """
+                  lat: float, lon: float, method: str = "gps") -> dict:
+    """Validate GPS and durably record the attempt before granting any XP."""
+    rid = route_key_of(item)
     points = route_points_for(item)
     point = next((p for p in points if p["point_id"] == point_id), None)
     if not point:
         return {"ok": False, "reason": "point_not_found", "xp": 0}
-
-    check = route_core.check_gps(point, lat, lon)
-    if not check["ok"]:
-        log_action(user_id, username,
-                   f"ROUTE_CHECKIN_FAIL:{route_key_of(item)}:{point_id}:{check['reason']}")
-        return {**check, "xp": 0, "point": point}
-
-    rid = route_key_of(item)
+    store = route_store()
+    if not store:
+        return {"ok": False, "reason": "storage_unavailable", "xp": 0, "point": point}
     entry = route_user_progress(user_id, rid)
     already = point_id in (entry.get("visited") or [])
-    gained = 0
+    check = route_core.check_gps(point, lat, lon)
+    mandatory_total = sum(1 for p in points if p.get("mandatory", True))
+    try:
+        saved = store.record_checkin(
+            user_id=user_id, username=username, route_id=rid, point_id=point_id,
+            method=method, verified=check["ok"], distance_m=check.get("distance_m"),
+            latitude=lat, longitude=lon, reason=check.get("reason", ""), xp=0,
+            points_total=mandatory_total,
+            mandatory_point_ids=[p["point_id"] for p in points if p.get("mandatory", True)],
+        )
+    except Exception:
+        logger.exception("Could not persist route check-in; XP was not granted")
+        return {"ok": False, "reason": "storage_unavailable", "xp": 0, "point": point}
+    if not check["ok"]:
+        log_action(user_id, username,
+                   f"ROUTE_CHECKIN_FAIL:{rid}:{point_id}:{check['reason']}")
+        return {**check, "xp": 0, "point": point}
 
+    if saved.get("duplicate"):
+        entry["visited"] = list(dict.fromkeys((entry.get("visited") or []) + [point_id]))
+        pr = route_core.route_progress(points, entry)
+        return {"ok": True, "reason": "accepted", "distance_m": check.get("distance_m"),
+                "radius_m": check.get("radius_m"), "xp": 0, "progress": pr,
+                "point": point, "already": True}
+
+    gained = 0
+    now = now_iso()
     if not already:
         entry.setdefault("visited", []).append(point_id)
-        entry["last_at"] = now_iso()
-        if not entry.get("started_at"):
-            entry["started_at"] = now_iso()
-        gained = route_grant_xp(user_id, route_core.xp_for_point(item, len(points)))
-        entry.setdefault("xp_log", []).append(
-            {"point": point_id, "amount": gained, "ts": now_iso()}
-        )
+        entry["last_at"] = now
+        was_started = bool(entry.get("started_at"))
+        if not was_started:
+            entry["started_at"] = now
+            start_xp = route_grant_xp(user_id, ROUTE_XP_START)
+            gained += start_xp
+            store.finalize_xp(source_id=f"route-start:{user_id}:{rid}", user_id=user_id,
+                              route_id=rid, event_type="route_start", xp=start_xp)
+            store.log_event("ROUTE_START", user_id=user_id, route_id=rid, result="accepted")
+        point_xp = route_grant_xp(user_id, ROUTE_XP_POINT)
+        gained += point_xp
+        store.finalize_xp(source_id=f"checkin:{saved['checkin_id']}", user_id=user_id,
+                          route_id=rid, point_id=point_id, event_type="point_checkin", xp=point_xp)
+        entry.setdefault("xp_log", []).append({"point": point_id, "amount": point_xp, "ts": now})
 
     pr = route_core.route_progress(points, entry)
     if pr["status"] == "completed" and not entry.get("completed_awarded"):
         entry["completed_awarded"] = True
-        gained += route_grant_xp(user_id, route_core.XP_ROUTE_DONE)
+        complete_xp = route_grant_xp(user_id, ROUTE_XP_COMPLETE)
+        gained += complete_xp
+        store.finalize_xp(source_id=f"route-complete:{user_id}:{rid}", user_id=user_id,
+                          route_id=rid, event_type="route_complete", xp=complete_xp)
+        store.log_event("ROUTE_COMPLETE", user_id=user_id, route_id=rid, result="completed")
         log_action(user_id, username, f"ROUTE_COMPLETED:{rid}")
 
     log_action(user_id, username, f"ROUTE_CHECKIN:{rid}:{point_id}:{int(already)}:+{gained}")
     save_state()
-    return {
-        "ok": True, "reason": "accepted",
-        "distance_m": check.get("distance_m"), "radius_m": check.get("radius_m"),
-        "xp": gained, "progress": pr, "point": point, "already": already,
-    }
+    return {"ok": True, "reason": "accepted", "distance_m": check.get("distance_m"),
+            "radius_m": check.get("radius_m"), "xp": gained, "progress": pr,
+            "point": point, "already": already}
 
 
 def route_checkin_by_key(user_id: int, username: str, route_key: str, point_id: str,
-                         lat: float, lon: float) -> dict:
+                         lat: float, lon: float, method: str = "gps") -> dict:
     """То же, но маршрут ищется по ключу из callback_data (там нет всего объекта)."""
     item = find_route_by_key(route_key)
     if not item:
         return {"ok": False, "reason": "route_not_found", "xp": 0}
-    return route_checkin(user_id, username, item, point_id, lat, lon)
+    return route_checkin(user_id, username, item, point_id, lat, lon, method=method)
 
 
 # ────────────────────── состояние ──────────────────────
@@ -1811,15 +1899,28 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
     item = places[index]
     total = len(places)
     name = clean_field(pick(item, "Название", default="Без названия"))
-    raw_photo = clean_url(pick(item, "Ссылка на фото"))
+    raw_photo = clean_url(pick(item, "Обложка_URL", "Ссылка на фото"))
     photo_url = raw_photo if is_direct_image_url(raw_photo) else ""
     description = clean_bullets(pick(item, "Описание"))
-    duration = clean_field(pick(item, "Длина/Время")) or "Не указано"
-    difficulty = clean_field(pick(item, "Сложность")) or "Не указана"
+    duration = clean_field(pick(item, "Длина/Время"))
+    difficulty = clean_field(pick(item, "Сложность"))
     map_url = clean_url(pick(item, "Ссылка на карту"))
     coords = pick(item, "Координаты")
-
-    head = f"🗺 <b>{esc(name)}</b>\n\n⏱ <b>Длина/Время:</b> {esc(duration)}\n📊 <b>Сложность:</b> {esc(difficulty)}\n\n"
+    facts = []
+    if duration and duration not in {"0", "0.0", "-"}:
+        facts.append(f"⏱ <b>Длина/время:</b> {esc(duration)}")
+    if difficulty and difficulty not in {"0", "-"}:
+        facts.append(f"📊 <b>Сложность:</b> {esc(difficulty)}")
+    for label, keys in (("Передвижение", ("Тип_передвижения", "Тип передвижения")),
+                        ("Старт", ("Старт",)), ("Финиш", ("Финиш",)),
+                        ("Сезон", ("Сезонность",))):
+        value = clean_field(pick(item, *keys))
+        if value:
+            facts.append(f"• <b>{label}:</b> {esc(value)}")
+    warning = clean_field(pick(item, "Предупреждения", "Предупреждение"))
+    if warning:
+        facts.append(f"⚠️ {esc(warning)}")
+    head = f"🗺 <b>{esc(name)}</b>\n\n" + ("\n".join(facts) + "\n\n" if facts else "")
     desc_prefix = "📝 <b>Маршрут:</b>\n"
     if photo_url:
         text = fit_caption(head, description, desc_prefix)
@@ -2842,11 +2943,71 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
             await call.answer("Маршрут обновился, открой заново", show_alert=True)
             return
         uid = call.from_user.id
+        store = route_store()
+        if store:
+            store.log_event("ROUTE_OPEN", user_id=uid, route_id=route_key_of(item), result="opened")
         await call.message.edit_text(
             route_progress_text(uid, item),
             parse_mode="HTML",
             reply_markup=route_progress_kb(uid, item),
         )
+        await call.answer()
+
+    elif data.startswith("rt_point|"):
+        _, tag, point_id = data.split("|", 2)
+        item = find_route_by_tag(tag)
+        point = next((p for p in route_points_for(item or {}) if p["point_id"] == point_id), None)
+        if not item or not point:
+            await call.answer("Точка уже обновилась. Открой маршрут заново.", show_alert=True)
+            return
+        store = route_store()
+        if store:
+            store.log_event("ROUTE_POINT_OPEN", user_id=call.from_user.id,
+                            route_id=route_key_of(item), point_id=point_id, result="opened")
+        lines = [f"📍 <b>{esc(point['title'])}</b>"]
+        if point.get("description"):
+            lines.extend(["", esc(point["description"])])
+        lines.extend(["", f"Координаты: <code>{point['lat']:.6f}, {point['lon']:.6f}</code>"])
+        approved = []
+        store = route_store()
+        if store:
+            approved = store.public_contributions(route_key_of(item), point_id, limit=10)
+        if approved:
+            lines.extend(["", "<b>Материалы посетителей</b>"])
+            for material in approved:
+                if material["text"]:
+                    lines.append("• " + esc(material["text"][:300]))
+        nav = f"https://maps.google.com/?q={point['lat']},{point['lon']}"
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🎯 Отметиться здесь", callback_data=f"rt_ci|{tag}|{point_id}")],
+            [InlineKeyboardButton(text="📷 Добавить фото", callback_data=f"rt_contrib|photo|{tag}|{point_id}"),
+             InlineKeyboardButton(text="📝 Оставить заметку", callback_data=f"rt_contrib|note|{tag}|{point_id}")],
+            [InlineKeyboardButton(text="🧭 Навигация", url=nav)],
+            [InlineKeyboardButton(text="⬅️ К маршруту", callback_data=f"rt_go|{tag}")],
+        ])
+        await call.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=kb)
+        for material in approved:
+            if material["telegram_file_id"]:
+                try:
+                    await bot.send_photo(call.message.chat.id, material["telegram_file_id"],
+                                         caption="Фото посетителя · одобрено")
+                except Exception:
+                    logger.warning("Approved route photo could not be displayed")
+        await call.answer()
+
+    elif data.startswith("rt_contrib|"):
+        _, kind, tag, point_id = data.split("|", 3)
+        item = find_route_by_tag(tag)
+        point = next((p for p in route_points_for(item or {}) if p["point_id"] == point_id), None)
+        if kind not in {"photo", "note"} or not item or not point:
+            await call.answer("Не удалось открыть отправку материала", show_alert=True)
+            return
+        await state.update_data(route_contribution={"route": route_key_of(item),
+            "point": point_id, "kind": kind})
+        prompt = "Пришли фото этой точки." if kind == "photo" else "Напиши заметку об этой точке."
+        await call.message.answer(f"{prompt}\nМатериал сначала попадёт на модерацию.",
+            reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⬅️ Отмена")]],
+                                             resize_keyboard=True, one_time_keyboard=True))
         await call.answer()
 
     elif data.startswith("rt_ci|"):
@@ -2877,9 +3038,42 @@ async def _route_callback(call: types.CallbackQuery, state: FSMContext):
 
     elif data.startswith("rt_qr|"):
         await call.answer(
-            "QR-коды заработают чуть позже. Пока отмечайся геопозицией.",
+            "Отсканируй QR-код камерой телефона. Для награды всё равно потребуется GPS-check-in.",
             show_alert=True,
         )
+
+    elif data.startswith("rt_mod|"):
+        if not is_admin(call.from_user.id):
+            await call.answer("Нет доступа", show_alert=True)
+            return
+        _, decision, contribution_id = data.split("|", 2)
+        store = route_store()
+        if not store or decision not in {"approve", "reject"}:
+            await call.answer("Не удалось обработать материал", show_alert=True)
+            return
+        contribution = store.moderate(contribution_id, moderator_id=call.from_user.id,
+                                       approve=(decision == "approve"))
+        if not contribution:
+            await call.answer("Уже обработано или удалено", show_alert=True)
+            return
+        award = 0
+        if decision == "approve":
+            configured = ROUTE_XP_APPROVED_PHOTO if contribution["type"] == "photo" else ROUTE_XP_APPROVED_NOTE
+            award = route_grant_xp(int(contribution["user_id"]), configured)
+            store.finalize_xp(source_id=f"contribution:{contribution_id}",
+                user_id=contribution["user_id"], route_id=contribution["route_id"],
+                point_id=contribution["point_id"], event_type="contribution_approved", xp=award)
+        notice = ("✅ Материал по маршруту одобрен." + (f" Начислено {award} XP." if award else "")
+                  if decision == "approve" else "Спасибо! Материал проверен, но не опубликован.")
+        try:
+            await bot.send_message(int(contribution["user_id"]), notice)
+        except Exception:
+            logger.info("Could not notify contribution author %s", contribution["user_id"])
+        try:
+            await call.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await call.answer("Одобрено" if decision == "approve" else "Отклонено")
 
     elif data.startswith("evf_"):
         mode = data.split("_", 1)[1]
@@ -3001,6 +3195,86 @@ async def cmd_waitlist(message: types.Message):
     if not is_admin(message.from_user.id):
         return
     await message.answer(waitlist_report())
+
+
+@dp.message(Command("routeqr"))
+async def cmd_route_qr(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    args = _cmd_args(message)
+    if len(args) < 2:
+        await message.answer("Формат: /routeqr ROUTE_ID POINT_ID")
+        return
+    item = find_route_by_key(args[0])
+    point = next((p for p in route_points_for(item or {}) if p["point_id"] == args[1]), None)
+    store = route_store()
+    if not item or not point or not store:
+        await message.answer("Маршрут/точка не найдены или хранилище недоступно.")
+        return
+    try:
+        bot_username = (await bot.get_me()).username
+        qr_id, token, link = store.issue_qr(route_id=route_key_of(item), point_id=point["point_id"], bot_username=bot_username)
+    except Exception:
+        logger.exception("QR issue failed")
+        await message.answer("Не удалось создать QR. Проверь журнал бота.")
+        return
+    await message.answer(
+        f"QR создан: {qr_id} · {esc(point['title'])}\n"
+        f"Ссылка для генерации физического QR:\n{link}\n\n"
+        f"Секрет показывается только сейчас. Отзыв: /routeqr_revoke {qr_id}",
+        disable_web_page_preview=True,
+    )
+
+
+@dp.message(Command("routeqr_revoke"))
+async def cmd_route_qr_revoke(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    qr_id = (_cmd_args(message) or [""])[0]
+    store = route_store()
+    if not qr_id or not store:
+        await message.answer("Формат: /routeqr_revoke QR_CODE_ID")
+        return
+    await message.answer("QR отключён." if store.revoke_qr(qr_id) else "Активный QR с таким ID не найден.")
+
+
+@dp.message(Command("routeqr_installed"))
+async def cmd_route_qr_installed(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    qr_id = (_cmd_args(message) or [""])[0]
+    store = route_store()
+    if not qr_id or not store:
+        await message.answer("Формат: /routeqr_installed QR_CODE_ID")
+        return
+    await message.answer("Установка записана." if store.mark_qr_installed(qr_id)
+                         else "Активный QR с таким ID не найден.")
+
+
+@dp.message(Command("routes_pending"))
+async def cmd_routes_pending(message: types.Message):
+    if not is_admin(message.from_user.id):
+        return
+    store = route_store()
+    if not store:
+        await message.answer("Хранилище маршрутов недоступно.")
+        return
+    items = store.pending_contributions(20)
+    if not items:
+        await message.answer("Очередь пуста ✅")
+        return
+    for contribution in items:
+        caption = (f"На модерации · {contribution['type']}\nМаршрут: {contribution['route_id']} · точка: {contribution['point_id']}\n"
+                   f"Автор: {contribution['username'] or contribution['user_id']} · {contribution['created_at']}\n\n{contribution['text'][:800]}")
+        cid = contribution["contribution_id"]
+        kb = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Одобрить", callback_data=f"rt_mod|approve|{cid}"),
+            InlineKeyboardButton(text="❌ Отклонить", callback_data=f"rt_mod|reject|{cid}"),
+        ]])
+        if contribution["telegram_file_id"]:
+            await message.answer_photo(contribution["telegram_file_id"], caption=caption[:1024], reply_markup=kb)
+        else:
+            await message.answer(caption, reply_markup=kb)
 
 
 # ────────────────────── данные: срок хранения, удаление, бэкап ──────────────────────
@@ -3409,8 +3683,16 @@ def _drop_user_traces(user_id: int):
 
 
 def forget_user(user_id: int, now: datetime | None = None) -> str:
-    """Удаляет данные человека. Если он платил — оставляем обезличенный след оплаты на 5 лет."""
+    """Удаляет данные человека; сохраняет только действующий обезличенный платёжный след."""
     p = PASSPORTS.get(user_id)
+    store = ROUTE_STORE
+    if store is None and ROUTE_DB_PATH.exists():
+        store = route_store()
+    if store:
+        try:
+            store.forget_user(user_id)
+        except Exception:
+            logger.exception("Could not erase route data for user %s", user_id)
     if p is None:
         return "none"
     _drop_user_traces(user_id)
@@ -3472,6 +3754,21 @@ def backup_state(now: datetime | None = None) -> str | None:
     old = sorted(f for f in os.listdir(BACKUP_DIR) if f.startswith("bot_state-") and f.endswith(".json"))
     for f in old[:-BACKUP_KEEP]:
         os.remove(os.path.join(BACKUP_DIR, f))
+    store = ROUTE_STORE
+    if store is None and ROUTE_DB_PATH.exists():
+        store = route_store()
+    if store:
+        db_dst = os.path.join(BACKUP_DIR, f"route_data-{now.strftime('%Y-%m-%d')}.sqlite3")
+        try:
+            store.backup_to(db_dst)
+            if os.name == "posix":
+                os.chmod(db_dst, 0o600)
+            old_db = sorted(f for f in os.listdir(BACKUP_DIR)
+                            if f.startswith("route_data-") and f.endswith(".sqlite3"))
+            for f in old_db[:-BACKUP_KEEP]:
+                os.remove(os.path.join(BACKUP_DIR, f))
+        except Exception:
+            logger.exception("Could not back up SQLite route data")
     return dst
 
 
@@ -4062,7 +4359,7 @@ async def _try_owner_invite(message: types.Message) -> bool:
 
 
 @dp.message(CommandStart())
-async def cmd_start(message: types.Message):
+async def cmd_start(message: types.Message, state: FSMContext | None = None):
     # Код приглашения владельца: /start CC-2AFH-PFBZ
     if await _try_owner_invite(message):
         return
@@ -4091,6 +4388,35 @@ async def cmd_start(message: types.Message):
     except Exception as e:
         logger.warning("expire_memberships: %s", e)
 
+    args = (message.text or "").split(maxsplit=1)
+    qr_token = route_core.parse_qr_payload(args[1]) if len(args) > 1 else None
+    if qr_token:
+        store = route_store()
+        qr = store.resolve_qr(qr_token) if store else None
+        if qr:
+            item = find_route_by_key(qr["route_id"])
+            point = next((p for p in route_points_for(item or {}) if p["point_id"] == qr["point_id"]), None)
+            if item and point:
+                store.log_event("ROUTE_QR_OPEN", user_id=message.from_user.id,
+                                route_id=qr["route_id"], point_id=qr["point_id"],
+                                method="qr", result="valid")
+                await state.update_data(route_checkin={"route": qr["route_id"], "point": qr["point_id"], "method": "qr"})
+                await message.answer(
+                    f"✅ QR относится к точке <b>{esc(point['title'])}</b> маршрута "
+                    f"<b>{esc(pick(item, 'Название') or qr['route_id'])}</b>.\n\n"
+                    "Ссылка сама по себе не подтверждает посещение. Отправь геопозицию у точки для проверки.",
+                    parse_mode="HTML",
+                    reply_markup=ReplyKeyboardMarkup(
+                        keyboard=[[KeyboardButton(text="📍 Отправить геопозицию", request_location=True)],
+                                  [KeyboardButton(text="⬅️ Отмена")]],
+                        resize_keyboard=True, one_time_keyboard=True),
+                )
+                return
+        if store:
+            store.log_event("ROUTE_QR_OPEN", user_id=message.from_user.id,
+                            method="qr", result="invalid_or_revoked")
+        await message.answer("QR-код недействителен или отключён. Награда не начислена.")
+
     welcome_text = (
         "Привет! Я — твой гид по Севастополю. \n"
         "Помогу найти лучшее место для еды, покажу интересные локации "
@@ -4104,6 +4430,10 @@ async def cmd_start(message: types.Message):
 @dp.message(F.text == "⬅️ Отмена")
 async def route_checkin_cancel(message: types.Message, state: FSMContext):
     data = await state.get_data()
+    if data.get("route_contribution"):
+        await state.update_data(route_contribution=None)
+        await message.answer("Отправку материала отменил.", reply_markup=main_reply_keyboard)
+        return
     if not data.get("route_checkin"):
         await message.answer("Ок.", reply_markup=main_reply_keyboard)
         return
@@ -4117,6 +4447,9 @@ async def handle_user_location(message: types.Message, state: FSMContext):
     user_lat = message.location.latitude
     user_lon = message.location.longitude
     state_data = await state.get_data()
+    if state_data.get("route_contribution"):
+        await message.answer("Сейчас ожидаю фото или текст дополнения. Для отмены нажми «⬅️ Отмена».")
+        return
 
     # ── чек-ин по маршруту: человек нажал «Отметиться», бот ждёт геопозицию ──
     pending = state_data.get("route_checkin")
@@ -4127,7 +4460,7 @@ async def handle_user_location(message: types.Message, state: FSMContext):
             message.from_user.username or "",
             pending.get("route", ""),
             pending.get("point", ""),
-            user_lat, user_lon,
+            user_lat, user_lon, pending.get("method", "gps"),
         )
         await message.answer(
             route_checkin_reply(res, pending.get("route", "")),
@@ -4176,6 +4509,45 @@ async def fallback_message(message: types.Message, state: FSMContext):
 
     # Поиск человека: владелец нажал «🔍 Найти» и прислал тег или номер паспорта
     st = await state.get_data()
+    pending_contribution = st.get("route_contribution")
+    if pending_contribution:
+        if text == "⬅️ Отмена":
+            await state.update_data(route_contribution=None)
+            await message.answer("Отправку отменил.", reply_markup=main_reply_keyboard)
+            return
+        kind = pending_contribution.get("kind")
+        photo_id = message.photo[-1].file_id if message.photo else ""
+        if kind == "photo" and not photo_id:
+            await message.answer("Нужно отправить именно фото. Чтобы отменить — нажми «⬅️ Отмена».")
+            return
+        if kind == "note" and not text:
+            await message.answer("Напиши текст заметки (до 2000 символов).")
+            return
+        if len(text) > 2000:
+            await message.answer("Слишком длинно — сократи до 2000 символов.")
+            return
+        store = route_store()
+        if not store:
+            await message.answer("Сохранение временно недоступно. Ничего не опубликовано и XP не начислен.")
+            return
+        try:
+            cid = store.create_contribution(user_id=message.from_user.id,
+                username=message.from_user.username or "", route_id=pending_contribution["route"],
+                point_id=pending_contribution["point"], kind=kind, text=text,
+                telegram_file_id=photo_id)
+        except Exception:
+            logger.exception("Could not save route contribution")
+            await message.answer("Не удалось сохранить материал. Попробуй позже.")
+            return
+        await state.update_data(route_contribution=None)
+        await message.answer("Спасибо! Материал сохранён со статусом «на модерации». До одобрения он публично не отображается.", reply_markup=main_reply_keyboard)
+        for admin_id in all_admin_ids():
+            try:
+                await bot.send_message(admin_id, f"Новое дополнение к маршруту {pending_contribution['route']}. Очередь: /routes_pending")
+            except Exception:
+                pass
+        return
+
     if st.get("people_find") and is_admin(message.from_user.id) and text:
         await state.update_data(people_find=False)
         text2, kb = build_people_view("xp", 0, 10, query=text.lstrip("@"))
@@ -4239,6 +4611,8 @@ NO_TOKEN_HELP = """
 
 async def main():
     load_state()
+    if route_store() is None:
+        logger.error("City Routes persistent storage is unavailable; route check-ins/XP will fail closed")
     warn_insecure_files()
     if not TG_TOKEN or "ЗАМЕНИ" in TG_TOKEN:
         print(NO_TOKEN_HELP, flush=True)
