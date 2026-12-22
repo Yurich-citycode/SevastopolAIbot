@@ -20,6 +20,7 @@ Google-таблице: бот загружает их в память и обн�
 | `requirements.txt` | Зависимости моего бота |
 | `.env.example` | Шаблон настроек: я копирую его в `.env` и ставлю права `600` |
 | `install.sh` | Моя установка и обновление на сервере одной командой |
+| `deploy/update_from_github.sh` | Pinned GitHub updater с dry-run, backup и rollback; применять только после TEST acceptance и письменного допуска |
 | `Dockerfile`, `.dockerignore` | Запуск моего бота в контейнере |
 | `START_HERE.md` | Моя памятка по быстрому запуску бота |
 | `FILL_PACK.md` | Что и как я вставляю в Google-таблицу вручную |

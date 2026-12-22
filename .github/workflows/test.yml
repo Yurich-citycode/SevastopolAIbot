@@ -29,6 +29,8 @@ jobs:
           python -m pip install -r citycode_clone/requirements.txt pandas openpyxl pillow
       - name: Compile bot and migration rehearsal
         run: python -m py_compile citycode_clone/sevastopolaibot.py citycode_clone/storage_migration.py
+      - name: Test server updater safety and argument parsing
+        run: bash deploy/tests/test_update_script.sh
       - name: Run isolated legacy scenarios
         working-directory: citycode_clone
         run: |

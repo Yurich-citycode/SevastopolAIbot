@@ -95,7 +95,29 @@ bash alive-maps-service/tools/map_tunnel.sh
 `ALIVE_MAP_PUBLIC=https://map.ваш-домен.ру`, перезапустить бота, тот же адрес в
 `/setmenubutton`.
 
-## 6. Обслуживание
+## 6. Обновление из GitHub одной командой (systemd)
+
+Этот способ предназначен для сервера, установленного через `install.sh` в `/opt/sevastopol-ai-bot`. Он не выполняется автоматически: сначала TEST должен быть принят, а владелец — письменно разрешить production-обновление. Пока PR #36 черновой, **не запускай команду**. Сейчас `main` ещё не содержит bot installer; updater проверен на fail-closed и отказался от этого ref без изменений.
+
+Используй полный SHA принятого commit (или утверждённый release tag), не подвижную ветку. Сначала dry-run — он скачает updater/source и только покажет план, не меняя сервер:
+
+```bash
+REF='<полный SHA принятого commit>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --ref "$REF" --mode auto
+```
+
+Только после проверки плана и письменного допуска Вадик запускает **одну команду** применения pinned commit:
+
+```bash
+REF='<тот же полный SHA>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --apply --ref "$REF" --mode auto
+```
+
+`auto` определяет systemd install в `/opt/sevastopol-ai-bot` или чистый Docker Git checkout. Для checkout в нестандартном пути передай `--mode docker --app-dir <путь>`.
+
+Updater требует существующие `/etc/sevastopol-ai-bot.env` и systemd unit; значения секретов не печатает и не заменяет. Перед заменой создаёт защищённый backup кода, состояния и зависимостей, вызывает штатный `install.sh`, проверяет, что служба активна, и при ошибке возвращает предыдущий код. Если deployment работает через Docker Git checkout, запускать из отдельной инструкции режима Docker с `--mode docker --app-dir <путь к checkout>`; updater остановится, если рабочее дерево не чистое.
+
+Ограничение smoke-check: «service/container running» подтверждает только успешный запуск процесса, не живой Telegram/E2E. Оставь backup до проверки бота в Telegram и сверки логов.
+
+## 7. Обслуживание
 
 ```bash
 git pull                                   # обновить код
