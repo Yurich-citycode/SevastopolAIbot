@@ -118,7 +118,7 @@ Mini App проверяет Telegram `initData` подпись токеном о
 Перед применением проверь, что в действующем `.env` или `/etc/sevastopol-ai-bot.env` задан корректный `MINIAPP_URL=https://...` и HTTPS reverse proxy направлен на `127.0.0.1:8787`; без этого Mini App останется выключенным. Используй полный SHA уже отправленного commit, не подвижную ветку. Сначала dry-run — он скачает updater/source и только покажет план, не меняя сервер:
 
 ```bash
-REF='<полный SHA принятого commit>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --ref "$REF" --mode auto
+REF='<полный SHA отправленного commit>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --ref "$REF" --mode auto
 ```
 
 После проверки dry-run плана Вадик запускает **одну команду** применения pinned commit (письменное поручение на подготовку этого обновления дано в текущей задаче):
