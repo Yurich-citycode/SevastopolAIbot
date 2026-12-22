@@ -21,6 +21,9 @@ testwidgetsbot/token.txt
 testwidgetsbot/.passport.json
 testwidgetsbot/widget_preview.html
 
+# локальные read-only выгрузки из Google Drive; не коммитить в репозиторий
+google_drive/
+
 # данные сервера и карты (собираются на месте)
 deploy/bot-state/
 alive-maps-service/data/*.pbf
