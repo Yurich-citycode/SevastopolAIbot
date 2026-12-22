@@ -15,7 +15,7 @@
       apiBase = location.origin;
     }
   } catch (_) { apiBase = ''; }
-  const state = {page:'passport',me:null,passport:null,activity:null,events:[],contributions:[],application:null,extra:{},issuedQr:null,error:''};
+  const state = {page:'passport',me:null,passport:null,activity:null,events:[],routes:[],checkinTargets:[],contributions:[],application:null,extra:{},issuedQr:null,routeQr:null,error:''};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date = v => v ? new Date(v).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}) : '—';
   const api = async (path, body) => {
@@ -29,10 +29,11 @@
   const refresh = async () => {
     state.error='';
     try {
-      const [me,p,activity,events,contributions,application]=await Promise.all([
-        api('/api/me'),api('/api/passport'),api('/api/activity'),api('/api/events'),api('/api/contributions'),api('/api/creator/application')
+      const [me,p,activity,events,routes,targets,contributions,application]=await Promise.all([
+        api('/api/me'),api('/api/passport'),api('/api/activity'),api('/api/events'),api('/api/routes'),api('/api/checkin-targets'),api('/api/contributions'),api('/api/creator/application')
       ]);
       state.me=me.user;state.passport=p.passport;state.activity=activity;state.events=events.events||[];
+      state.routes=routes.routes||[];state.checkinTargets=targets.targets||[];
       state.contributions=contributions.contributions||[];state.application=application.application;
     } catch(e){state.error=e.message;}
     render();
@@ -55,7 +56,16 @@
     return `${header('История','CITY PASSPORT · АКТИВНОСТЬ')}<section class="live-panel"><h2>Действия и XP</h2>${items.length?items.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.sub)} · ${esc(date(x.date))}</small></div><strong>${esc(x.value)}</strong></article>`).join(''):empty('Пока нет записей. XP появляется за подтверждённые действия по действующим правилам.')}</section>`;
   }
   function eventsView(){
-    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(e.type)} · ${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${Number(e.registered_count||0)}${e.capacity?` / ${Number(e.capacity)}`:''} мест · ${esc(e.registration_mode)}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(e.my_registration)}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}">GPS отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
+    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(e.type)} · ${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${Number(e.registered_count||0)}${e.capacity?` / ${Number(e.capacity)}`:''} мест · ${esc(e.registration_mode)}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(e.my_registration)}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}" ${state.passport?.consent_geo?'':'disabled'}>GPS отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
+  }
+  function routesView(){
+    const allowed=Boolean(state.passport&&state.passport.consent_geo);
+    const canManage=['admin','owner'].includes(state.me?.role);
+    return `${header('Маршруты','ГОРОД · ПРОГРЕСС И GPS')}<section class="live-panel"><p class="live-muted">Отметка по точке доступна только при включённом согласии на геолокацию. Расстояние проверяет сервер; XP начисляется только по действующим правилам бота.</p>${state.routes.length?state.routes.map(r=>`<article class="live-event"><div><b>${esc(r.title)}</b><small>${esc(r.length)} ${r.difficulty?`· ${esc(r.difficulty)}`:''} · ${Number(r.progress?.points_done||0)} из ${Number(r.progress?.points_total||0)} точек</small>${r.points?.length?r.points.map(p=>`<small>${p.visited?'✅':'⬜'} ${esc(p.title)}${p.mandatory?'':' · необязательная'}</small>`).join(''):empty('Для маршрута пока нет опубликованных точек RoutePoints.')}</div><div class="live-actions">${r.points?.filter(p=>!p.visited).map(p=>`<button class="live-button secondary" data-action="route-checkin" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>📍 ${esc(p.title)}</button>${p.qr_available?`<button class="live-button secondary" data-action="route-qr" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>Сканировать QR</button>`:''}${canManage?(p.qr_available?`<button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(p.qr_id)}">Отозвать QR</button>`:`<button class="live-button secondary" data-action="route-qr-issue" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}">Создать QR на 10 минут</button>`):''}`).join('')||''}</div></article>`).join(''):empty('Маршруты пока не загружены.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>${state.routeQr?`<section class="live-panel"><h2>QR-код точки</h2><img class="live-qr" alt="QR для отметки маршрута" src="${state.routeQr.image}"><small class="live-muted">Действует до ${esc(date(state.routeQr.expires_at))}. Код не выдаёт XP сам по себе — отметка всё равно требует GPS у точки.</small><button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(state.routeQr.qr_id)}">Отозвать QR</button></section>`:''}`;
+  }
+  function checkinsView(){
+    const allowed=Boolean(state.passport&&state.passport.consent_geo);
+    return `${header('Отметиться рядом','ЛОКАЦИИ · МЕСТА')}<section class="live-panel"><p class="live-muted">GPS передаётся только после твоего согласия. Для check-in сервер проверит расстояние до опубликованной точки. Отметка не выдаёт XP.</p>${state.checkinTargets.length?state.checkinTargets.map(t=>`<article class="live-event"><div><b>${esc(t.title)}</b><small>${esc(t.category||'Локация')}${t.address?` · ${esc(t.address)}`:''}</small></div><div class="live-actions"><button class="live-button secondary" data-action="geo-checkin" data-type="${esc(t.entity_type)}" data-id="${esc(t.entity_id)}" ${allowed?'':'disabled'}>📍 Отметиться</button></div></article>`).join(''):empty('Пока нет опубликованных точек с координатами.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>`;
   }
   function contributionView(){
     const canPublic=state.passport&&state.passport.consent_public_content;
@@ -68,7 +78,7 @@
   }
   function moreView(){
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
-    const links=[['partners','Партнёры города','Публичные верифицированные заведения'],['perks','Привилегии','Условия и филиалы'],['contribute','Мои вклады','Заметки и модерация'],['creator','Автор / партнёр','Заявки и собственные кампании']];
+    const links=[['routes','Маршруты','Точки, GPS-отметки и прогресс'],['checkins','Отметиться рядом','Опубликованные локации и места'],['partners','Партнёры города','Публичные верифицированные заведения'],['perks','Привилегии','Условия и филиалы'],['contribute','Мои вклады','Заметки и модерация'],['creator','Автор / партнёр','Заявки и собственные кампании']];
     if(roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['workspace','Кабинет роли','События и объекты в назначенном scope']);
     if(roles.has('owner')||roles.has('admin'))links.push(['admin','Администрирование','Очередь модерации и контроль доступа']);
     return `${header('Разделы','CITY PASSPORT · ЭКОСИСТЕМА')}<section class="live-panel">${links.map(([id,title,desc])=>`<button class="live-menu-item" data-page="${id}"><b>${title}</b><small>${desc}</small><span>Открыть →</span></button>`).join('')}</section>`;
@@ -85,7 +95,7 @@
   function workspaceView(){return extraView('workspace','Кабинет роли','WORKSPACE · ТОЛЬКО НАЗНАЧЕННЫЕ SCOPE',d=>`<section class="live-panel"><h2>Доступные объекты</h2>${d.workspace.map(x=>x.admin?'<div class="live-chip">Администратор</div>':`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id||x.venue_id)} · ${esc(x.status)}</small></div><div class="live-actions">${x.event_id&&x.status==='draft'?`<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}" data-mode="${esc(x.checkin_mode||'none')}">Опубликовать</button>`:''}${x.event_id&&x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div></article>`).join('')||empty('Нет назначенных объектов.')}</section>${state.issuedQr?`<section class="live-panel"><h2>QR для события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Сохраните/покажите код участникам. Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}<section class="live-panel"><h2>Черновик события</h2><label>Название<input id="new-event-title" maxlength="180"></label><label>Тип<input id="new-event-type" maxlength="60" value="community"></label><label>Начало (ISO 8601 с зоной)<input id="new-event-start" placeholder="2027-01-10T10:00:00Z"></label><label>Окончание (ISO 8601 с зоной)<input id="new-event-end" placeholder="2027-01-10T12:00:00Z"></label><label>Вместимость<input id="new-event-capacity" type="number" min="1"></label><label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="gps_or_qr">GPS или QR</option></select></label><label>Широта (для геозоны)<input id="new-event-lat" type="number" step="any"></label><label>Долгота (для геозоны)<input id="new-event-lon" type="number" step="any"></label><button class="live-button" data-action="create-event">Создать черновик</button></section>`);}
   function adminView(){return extraView('admin','Администрирование','RBAC · MODERATION · AUDIT',d=>`<section class="live-panel"><h2>Сводка</h2>${Object.entries(d.summary).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')}</section><section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section><section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>`);}
   async function loadPageData(page){
-    const calls={partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:()=>api('/api/workspace'),admin:async()=>{const [summary,contributions,applications]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{})]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications};}};
+    const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:()=>api('/api/workspace'),admin:async()=>{const [summary,contributions,applications]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{})]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications};}};
     if(!calls[page])return;
     state.extra[page]=null;render();
     try{state.extra[page]=await calls[page]();}catch(e){state.extra[page]={error:e.message};}
@@ -93,7 +103,7 @@
   }
   function render(){
     if(state.error&&!state.me){app.innerHTML=`<main class="live-shell">${header('Паспорт временно недоступен')}<section class="live-alert">${esc(state.error)}</section><button class="live-button" data-action="retry">Повторить</button><p class="live-muted">Паспорт и XP загружаются из основного бота. Не вводите Telegram ID вручную.</p></main>`;return;}
-    const views={passport:passportView,activity:activityView,events:eventsView,contribute:contributionView,settings:settingsView,more:moreView,partners:partnersView,perks:perksView,growth:growthView,workspace:workspaceView,admin:adminView,creator:settingsView};
+    const views={passport:passportView,activity:activityView,events:eventsView,routes:routesView,checkins:checkinsView,contribute:contributionView,settings:settingsView,more:moreView,partners:partnersView,perks:perksView,growth:growthView,workspace:workspaceView,admin:adminView,creator:settingsView};
     app.innerHTML=`<main class="live-shell">${state.error?`<div class="live-alert">${esc(state.error)}</div>`:''}${views[state.page]()}<nav class="live-nav">${nav.map(([id,label])=>`<button class="${state.page===id?'active':''}" data-page="${id}">${label}</button>`).join('')}</nav><div id="live-toast" class="live-toast" role="status"></div></main>`;
   }
   const toast=(msg)=>{const node=document.getElementById('live-toast');if(node){node.textContent=msg;node.classList.add('show');setTimeout(()=>node.classList.remove('show'),2600);}};
@@ -107,10 +117,48 @@
       if(action==='register-event'||action==='cancel-event'){
         const r=await api('/api/events/register',{event_id:element.dataset.id,action:action==='cancel-event'?'cancel':'register'});toast(r.ok?`Статус: ${r.status}`:r.reason);await refresh();return;
       }
+      if(action==='geo-checkin'||action==='route-checkin'){
+        if(!state.passport?.consent_geo)throw new Error('Сначала включи согласие на геолокацию в настройках паспорта.');
+        if(!navigator.geolocation)throw new Error('Геолокация не поддерживается устройством.');
+        navigator.geolocation.getCurrentPosition(async pos=>{try{
+          const common={lat:pos.coords.latitude,lon:pos.coords.longitude,accuracy_m:pos.coords.accuracy};
+          const key=crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`;
+          const result=action==='route-checkin'
+            ?await api('/api/routes/checkins',{...common,route_id:element.dataset.route,point_id:element.dataset.id,method:'gps',idempotency_key:key})
+            :await api('/api/checkins',{...common,entity_type:element.dataset.type,entity_id:element.dataset.id,method:'gps',idempotency_key:key});
+          const check=result.checkin||{};
+          toast(check.accepted||check.ok?'Отметка сохранена':`Не принято: ${check.reason||'проверь GPS и попробуй рядом с точкой'}`);
+          await refresh();
+        }catch(err){toast(err.message);}},err=>toast(`Геолокация: ${err.message}`),{enableHighAccuracy:true,timeout:15000,maximumAge:0});return;
+      }
       if(action==='event-checkin'){
         const id=element.dataset.id;
         if(!navigator.geolocation)throw new Error('Геолокация не поддерживается устройством.');
         navigator.geolocation.getCurrentPosition(async pos=>{try{const r=await api('/api/checkins',{entity_type:'event',entity_id:id,method:'gps',lat:pos.coords.latitude,lon:pos.coords.longitude,accuracy_m:pos.coords.accuracy,idempotency_key:(crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`)});toast(r.checkin.accepted?'Посещение подтверждено':`Не принято: ${r.checkin.reason}`);await refresh();}catch(e){toast(e.message);}},err=>toast(`Геолокация: ${err.message}`),{enableHighAccuracy:true,timeout:15000,maximumAge:0});return;
+      }
+      if(action==='route-qr-issue'){
+        state.routeQr=await api('/api/routes/qr',{route_id:element.dataset.route,point_id:element.dataset.id,ttl_seconds:600});
+        toast('QR создан на 10 минут');await refresh();state.page='routes';render();return;
+      }
+      if(action==='route-qr-revoke'){
+        const result=await api('/api/routes/qr/revoke',{qr_id:element.dataset.qrId});
+        state.routeQr=null;toast(result.revoked?'QR отозван':'Активный QR не найден');await refresh();state.page='routes';render();return;
+      }
+      if(action==='route-qr'){
+        if(!state.passport?.consent_geo)throw new Error('Сначала включи согласие на геолокацию в настройках паспорта.');
+        if(!tg||!tg.showScanQrPopup)throw new Error('Сканер QR доступен только в актуальном Telegram.');
+        const routeId=element.dataset.route,pointId=element.dataset.id;
+        tg.showScanQrPopup({text:'Отсканируй QR точки, затем подтверди GPS рядом с ней'},text=>{
+          let token=String(text||'').trim();
+          try{const url=new URL(token);const start=url.searchParams.get('start')||'';if(start.startsWith('qr_'))token=start.slice(3);}catch(_){if(token.startsWith('qr_'))token=token.slice(3);}
+          if(!token){toast('QR-код маршрута не распознан');return true;}
+          if(!navigator.geolocation){toast('Геолокация не поддерживается устройством.');return true;}
+          navigator.geolocation.getCurrentPosition(async pos=>{try{
+            const result=await api('/api/routes/checkins',{route_id:routeId,point_id:pointId,method:'gps',qr_token:token,lat:pos.coords.latitude,lon:pos.coords.longitude,accuracy_m:pos.coords.accuracy,idempotency_key:crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`});
+            toast(result.checkin?.ok?'QR и GPS подтверждены':`Не принято: ${result.checkin?.reason||'проверь точку'}`);await refresh();
+          }catch(err){toast(err.message);}},err=>toast(`Геолокация: ${err.message}`),{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+          return true;
+        });return;
       }
       if(action==='event-qr'){
         if(!tg||!tg.showScanQrPopup)throw new Error('Сканер QR доступен только в актуальном Telegram.');

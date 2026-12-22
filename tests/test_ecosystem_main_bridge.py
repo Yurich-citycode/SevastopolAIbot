@@ -129,6 +129,77 @@ def test_http_miniapp_roundtrip_binds_identity_and_main_state(tmp_path):
         loop.call_soon_threadsafe(loop.stop);loop_thread.join(timeout=3);loop.close()
 
 
+def test_main_bot_route_endpoint_uses_existing_route_progress_and_requires_geo_consent(tmp_path):
+    bot=FakeBot()
+    point={"point_id":"P-1","title":"Harbor","description":"Viewpoint","order":1,
+           "mandatory":True,"radius_m":150,"lat":44.6,"lon":33.5}
+    route={"Route_ID":"R-1","Название":"Harbor Walk","Длина":"2 km","Сложность":"Лёгкий"}
+    bot.get_places_from_sheet=lambda name:[route] if name=="Маршруты" else []
+    bot.pick=main_bot.pick
+    bot.route_key_of=lambda item:str(item.get("Route_ID") or item.get("Название"))
+    bot.route_points_for=lambda item:[point] if item and item.get("Route_ID")=="R-1" else []
+    bot.route_user_progress=lambda uid,rid:{"visited":[]}
+    bot.route_core=SimpleNamespace(route_progress=lambda points,entry:{"points_done":len(entry.get("visited",[])),"points_total":len(points),"status":"in_progress"})
+    calls=[]
+    bot.route_checkin=lambda *args,**kwargs:(calls.append((args,kwargs)) or {"ok":True,"reason":"accepted","xp":20})
+    qr_state={"id":"qr-2","active":True}
+    route_db=SimpleNamespace(
+        resolve_qr=lambda token:{"qr_code_id":"qr-1","route_id":"R-1","point_id":"P-1"} if token=="valid-token" else None,
+        mark_qr_installed=lambda qr_id:True,
+        active_qr_id=lambda route_id,point_id:qr_state["id"] if qr_state["active"] else None,
+        has_active_qr=lambda route_id,point_id:qr_state["active"],
+        issue_qr=lambda **kwargs:(qr_state["id"],"secret-token","qr_secret-token"),
+        revoke_qr=lambda qr_id:(qr_state.update(active=False) is None),
+        log_event=lambda *args,**kwargs:None)
+    bot.route_store=lambda:route_db
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,result=api.dispatch("GET","/api/routes",{},42)
+    assert status==200 and result["routes"][0]["route_id"]=="R-1"
+    status,issued=api.dispatch("POST","/api/routes/qr",{"route_id":"R-1","point_id":"P-1","ttl_seconds":600},42)
+    assert status==201 and issued["image"].startswith("data:image/svg+xml;base64,")
+    status,result=api.dispatch("GET","/api/routes",{},42)
+    assert result["routes"][0]["points"][0]["qr_available"] is True
+    status,result=api.dispatch("POST","/api/routes/qr/revoke",{"qr_id":"qr-2"},42)
+    assert status==200 and result["revoked"] is True
+    denied=False
+    try:
+        api.dispatch("POST","/api/routes/checkins",{"route_id":"R-1","point_id":"P-1","method":"gps","lat":44.6,"lon":33.5,"accuracy_m":10},42)
+    except Exception as exc:
+        from ecosystem_http import HttpError
+        denied=isinstance(exc,HttpError) and exc.status==403
+    assert denied and not calls
+    bot.PASSPORTS[42]["consent_geo_at"]="2026-12-01T00:00:00"
+    status,result=api.dispatch("POST","/api/routes/checkins",{"route_id":"R-1","point_id":"P-1","method":"gps","lat":44.6,"lon":33.5,"accuracy_m":10},42)
+    assert status==200 and result["checkin"]["ok"] is True and calls
+    status,result=api.dispatch("POST","/api/routes/checkins",{"route_id":"R-1","point_id":"P-1","method":"gps","qr_token":"valid-token","lat":44.6,"lon":33.5,"accuracy_m":10},42)
+    assert status==200 and result["checkin"]["ok"] is True
+    try:
+        api.dispatch("POST","/api/routes/checkins",{"route_id":"R-1","point_id":"P-1","method":"gps","qr_token":"bad-token","lat":44.6,"lon":33.5,"accuracy_m":10},42)
+        assert False,"invalid route QR should be rejected"
+    except Exception as exc:
+        from ecosystem_http import HttpError
+        assert isinstance(exc,HttpError) and exc.status==403
+
+
+def test_main_bot_geocheckins_sync_published_locations_and_keep_xp_zero(tmp_path):
+    bot=FakeBot()
+    bot.get_places_from_sheet=lambda name:[{"Название":"Bay","Адрес":"Balaklava","Координаты":"44.500000, 33.600000","Категория":"Видовая"}] if name=="Локации" else []
+    bot.pick=main_bot.pick
+    bot.route_core=main_bot.route_core
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    api.dispatch("POST","/api/privacy",{"consent_geo":True},42)
+    status,targets=api.dispatch("GET","/api/checkin-targets",{},42)
+    target=targets["targets"][0]
+    assert status==200 and target["entity_type"]=="location"
+    status,result=api.dispatch("POST","/api/checkins",{
+        "entity_type":"location","entity_id":target["entity_id"],"method":"gps",
+        "lat":44.5,"lon":33.6,"accuracy_m":10,"idempotency_key":"loc-checkin-1"},42)
+    assert status==200 and result["checkin"]["accepted"] is True and result["xp_awarded"]==0
+    assert bot.PASSPORTS[42]["xp"]==480
+
+
 def test_main_bot_menu_exposes_miniapp_only_when_frontend_and_https_api_configured(monkeypatch):
     monkeypatch.setattr(main_bot,"MINIAPP_URL","")
     monkeypatch.setattr(main_bot,"MINIAPP_API_URL","")

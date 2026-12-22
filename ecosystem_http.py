@@ -7,6 +7,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 import io
 import hmac
+import math
 import json
 import logging
 import mimetypes
@@ -389,6 +390,102 @@ class MainBotAPI(EcosystemAPI):
             "progress":{"percent":pct}, "membership":membership,
             "membership_until":p.get("member_until"), "role":role, "roles":roles}
 
+    def _source_checkin_targets(self):
+        """Publish stable GPS targets from the main bot's current editorial cache.
+
+        Rows without usable coordinates are deliberately omitted. When a source
+        row has no explicit ID, the fallback key is content-derived and does not
+        depend on spreadsheet row order.
+        """
+        mod = self.bot_module
+        if not mod:
+            return []
+        rows_by_type = (
+            ("location", "Локации", ("Location_ID", "Location ID", "ID", "Название")),
+            ("venue_branch", "Где поесть", ("Branch_ID", "Branch ID", "Venue_ID", "Venue ID", "ID", "Название")),
+        )
+        targets = []
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for entity_type, sheet, id_fields in rows_by_type:
+            try:
+                rows = mod.get_places_from_sheet(sheet)
+            except (AttributeError, KeyError, TypeError):
+                rows = list(mod.TABLE_CACHE.get(sheet, []))
+            for row in rows or []:
+                row_status=str(mod.pick(row,"Статус","Status",default="published")).strip().lower()
+                if row_status not in {"published","active","опубликовано","активно","опубликована","активна"}:
+                    continue
+                title = str(mod.pick(row, "Название", "Наименование", "Место", "Заведение", default="")).strip()
+                if not title:
+                    continue
+                raw_lat = mod.pick(row, "Широта", "Latitude", "Lat", default="")
+                raw_lon = mod.pick(row, "Долгота", "Longitude", "Lon", "Lng", default="")
+                try:
+                    lat, lon = float(str(raw_lat).replace(",", ".")), float(str(raw_lon).replace(",", "."))
+                except (TypeError, ValueError):
+                    try:
+                        lat, lon = mod.route_core._latlon(mod.pick(row, "Координаты", "Координаты_точки", default=""))
+                    except (AttributeError, TypeError, ValueError):
+                        lat, lon = None, None
+                if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    continue
+                explicit_id = str(mod.pick(row, *id_fields, default="")).strip()
+                address = str(mod.pick(row, "Адрес", "Место", "Район", default="")).strip()
+                identity = "|".join((entity_type, explicit_id, title.casefold(), address.casefold(),
+                                     f"{lat:.6f}", f"{lon:.6f}"))
+                entity_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+                payload = {"source_sheet": sheet, "address": address,
+                           "category": str(mod.pick(row, "Категория", "Подкатегория", default=""))[:120],
+                           "latitude": lat, "longitude": lon}
+                targets.append({"entity_type":entity_type,"entity_id":entity_id,"title":title[:180],
+                                "address":address,"category":payload["category"],"latitude":lat,"longitude":lon,
+                                "payload":payload})
+        if targets:
+            with self.store._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for item in targets:
+                    entity_type=item["entity_type"];entity_id=item["entity_id"]
+                    db.execute("INSERT INTO catalog_entities VALUES (?,?,?,?,?,?,?) "
+                        "ON CONFLICT(entity_type,entity_id) DO UPDATE SET status='published',title=excluded.title,payload_json=excluded.payload_json,updated_at=excluded.updated_at",
+                        (entity_type, entity_id, "published", item["title"], json.dumps(item["payload"],ensure_ascii=False), now, now))
+                    db.execute("INSERT INTO geo_entities VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(entity_type,entity_id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,active=1,last_verified_at=excluded.last_verified_at,updated_at=excluded.updated_at",
+                        (entity_type, entity_id, item["latitude"], item["longitude"], 120, 1, now, 100, 0, 0, now))
+                db.commit()
+            for item in targets:
+                item.pop("payload",None)
+        return targets
+
+    def _root_routes(self, uid):
+        mod = self.bot_module
+        routes = []
+        try:
+            rows = mod.get_places_from_sheet("Маршруты")
+        except (AttributeError, KeyError, TypeError):
+            rows = list(mod.TABLE_CACHE.get("Маршруты", []))
+        for item in rows or []:
+            route_id = str(mod.route_key_of(item) or "").strip()
+            if not route_id:
+                continue
+            points = mod.route_points_for(item)
+            route_store=mod.route_store()
+            entry = mod.route_user_progress(int(uid), route_id)
+            progress = mod.route_core.route_progress(points, entry)
+            routes.append({"route_id":route_id,
+                "title":str(mod.pick(item,"Название",default="Маршрут")),
+                "description":str(mod.pick(item,"Описание",default="")),
+                "length":str(mod.pick(item,"Длина",default="")),
+                "difficulty":str(mod.pick(item,"Сложность",default="")),
+                "map_url":str(mod.pick(item,"Ссылка на карту",default="")),
+                "checkins_available":bool(points),"progress":progress,
+                "points":[{"point_id":str(p["point_id"]),"title":str(p.get("title") or "Точка"),
+                    "description":str(p.get("description") or ""),"order":int(p.get("order") or 0),
+                    "mandatory":bool(p.get("mandatory",True)),"visited":p["point_id"] in set(entry.get("visited") or []),
+                    "qr_id":route_store.active_qr_id(route_id,str(p["point_id"])) if route_store else None,
+                    "qr_available":bool(route_store and route_store.has_active_qr(route_id,str(p["point_id"]))),
+                    "radius_m":int(p.get("radius_m") or 150)} for p in points]})
+        return routes
+
     def _root_events(self, uid):
         mod = self.bot_module
         items = mod.events_hub.get_approved_upcoming_events(mod.EVENTS_HUB, mod.TABLE_CACHE.get("События", []))
@@ -419,6 +516,10 @@ class MainBotAPI(EcosystemAPI):
         self.store.ensure_user(uid, identity.get("username",""), identity.get("display_name",""))
         if isinstance(p,dict):
             self._sync_main_passport_to_store(uid,p)
+        if method == "GET" and path == "/api/checkin-targets":
+            return 200,{"ok":True,"targets":self._source_checkin_targets()}
+        if method == "GET" and path == "/api/routes":
+            return 200,{"ok":True,"routes":self._root_routes(uid)}
         if method == "GET" and path == "/api/events":
             _, stored = super().dispatch(method,path,body,uid)
             merged = {e["event_id"]:e for e in stored.get("events",[])}
@@ -439,6 +540,87 @@ class MainBotAPI(EcosystemAPI):
                 if self.bot_module.save_state() is False:
                     raise HttpError(503,"Event registration save failed; please retry")
                 return 200,{"ok":True,"status":status}
+        if method == "POST" and path == "/api/routes/qr":
+            if not self.bot_module.is_admin(uid):
+                raise HttpError(403,"Bot administrator permission required")
+            route_id=str(body.get("route_id") or "").strip()
+            point_id=str(body.get("point_id") or "").strip()
+            try:
+                ttl=int(body.get("ttl_seconds",600))
+            except (TypeError,ValueError) as exc:
+                raise HttpError(400,"ttl_seconds must be an integer") from exc
+            if not 60<=ttl<=86400:
+                raise HttpError(400,"ttl_seconds must be between 60 and 86400")
+            mod=self.bot_module
+            route_item=next((r for r in mod.get_places_from_sheet("Маршруты") if str(mod.route_key_of(r))==route_id),None)
+            point=next((p for p in mod.route_points_for(route_item or {}) if str(p.get("point_id"))==point_id),None)
+            route_db=mod.route_store()
+            if not route_item or not point or not route_db:
+                raise HttpError(404,"Published route point not found or route storage unavailable")
+            try:
+                qr_id,token,_=route_db.issue_qr(route_id=route_id,point_id=point_id,ttl_seconds=ttl)
+            except ValueError as exc:
+                raise HttpError(400,str(exc)) from exc
+            expires_at=(datetime.now(timezone.utc)+timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            image=qrcode.make("qr_"+token,image_factory=SvgPathImage,box_size=8,border=2)
+            output=io.BytesIO();image.save(output)
+            route_db.log_event("ROUTE_QR_ISSUED",user_id=uid,route_id=route_id,point_id=point_id,method="qr",result="issued",details={"qr_id":qr_id,"expires_at":expires_at})
+            return 201,{"ok":True,"qr_id":qr_id,"token":token,"image":"data:image/svg+xml;base64,"+base64.b64encode(output.getvalue()).decode("ascii"),"expires_at":expires_at}
+        if method == "POST" and path == "/api/routes/qr/revoke":
+            if not self.bot_module.is_admin(uid):
+                raise HttpError(403,"Bot administrator permission required")
+            qr_id=str(body.get("qr_id") or "").strip()
+            if not qr_id:
+                raise HttpError(400,"qr_id is required")
+            route_db=self.bot_module.route_store()
+            changed=route_db.revoke_qr(qr_id) if route_db else False
+            if changed and route_db:
+                route_db.log_event("ROUTE_QR_REVOKED",user_id=uid,method="qr",result="revoked",details={"qr_id":qr_id})
+            return 200,{"ok":True,"revoked":changed}
+        if method == "POST" and path == "/api/routes/checkins":
+            route_id=str(body.get("route_id") or "").strip()
+            point_id=str(body.get("point_id") or "").strip()
+            method_name=str(body.get("method") or "gps")
+            if method_name!="gps":
+                raise HttpError(400,"Route attendance is GPS-verified; QR is an additional point token, not a GPS substitute")
+            passport=self.bot_module.PASSPORTS.get(uid,{})
+            if not passport.get("consent_geo_at"):
+                raise HttpError(403,"GPS consent is required in Passport privacy settings")
+            try:
+                latitude=float(body["lat"]);longitude=float(body["lon"])
+                accuracy=float(body.get("accuracy_m",0) or 0)
+            except (KeyError,TypeError,ValueError) as exc:
+                raise HttpError(400,"lat, lon and valid accuracy_m are required") from exc
+            if not all(math.isfinite(v) for v in (latitude,longitude,accuracy)) or not (-90<=latitude<=90 and -180<=longitude<=180) or accuracy<0:
+                raise HttpError(400,"GPS coordinates or accuracy are invalid")
+            mod=self.bot_module
+            route_item=next((r for r in mod.get_places_from_sheet("Маршруты") if str(mod.route_key_of(r))==route_id),None)
+            point=next((p for p in mod.route_points_for(route_item or {}) if str(p.get("point_id"))==point_id),None)
+            if not route_item or not point:
+                raise HttpError(404,"Published route point not found; check RoutePoints source data")
+            qr_token=str(body.get("qr_token") or "").strip()
+            if qr_token:
+                route_db=mod.route_store()
+                qr=route_db.resolve_qr(qr_token) if route_db else None
+                if not qr or qr.get("route_id")!=route_id or qr.get("point_id")!=point_id:
+                    if route_db:
+                        route_db.log_event("ROUTE_QR_REDEEM_REJECTED",user_id=uid,route_id=route_id,
+                                           point_id=point_id,method="qr",result="invalid_or_mismatch")
+                    raise HttpError(403,"QR invalid, revoked, or for a different route point")
+                route_db.mark_qr_installed(qr["qr_code_id"])
+                route_db.log_event("ROUTE_QR_REDEEM",user_id=uid,route_id=route_id,
+                                   point_id=point_id,method="qr",result="valid")
+            if accuracy>150:
+                route_db=mod.route_store()
+                if route_db:
+                    mandatory=[p["point_id"] for p in mod.route_points_for(route_item) if p.get("mandatory",True)]
+                    route_db.record_checkin(user_id=uid,username=str(identity.get("username") or ""),
+                        route_id=route_id,point_id=point_id,method="gps",verified=False,
+                        reason="gps_accuracy_low",xp=0,points_total=len(mandatory),mandatory_point_ids=mandatory)
+                return 200,{"ok":True,"checkin":{"ok":False,"reason":"gps_accuracy_low","xp":0}}
+            result=mod.route_checkin(uid,str(identity.get("username") or ""),route_item,point_id,latitude,longitude,method="gps")
+            _,user=self._main_user(uid)
+            return 200,{"ok":True,"checkin":result,"passport":{"telegram_id":uid,"xp":user["xp"],"rank":user["rank"],"passport_id":user["passport_id"]}}
         if method == "POST" and path == "/api/checkins" and str(body.get("entity_type"))=="event":
             event_id=str(body.get("entity_id") or "")
             with self.store._db() as db:
@@ -493,6 +675,12 @@ class MainBotAPI(EcosystemAPI):
                         for r in p.get("checkins",[])[:100] if isinstance(r,dict)]
                 auxiliary=self.store.user_activity(uid,viewer_id=uid)
                 checks.extend(auxiliary.get("checkins",[]))
+                route_factory=getattr(self.bot_module,"route_store",None) if self.bot_module else None
+                route_db=route_factory() if callable(route_factory) else None
+                if route_db:
+                    checks.extend({"occurred_at":r["created_at"],"status":r["status"],"entity_type":"route_point",
+                        "entity_id":f"{r['route_id']} · {r['point_id']}","method":r["method"],"distance_m":r["distance_m"],
+                        "reason":r["reason"]} for r in route_db.user_checkins(uid,100))
                 checks.sort(key=lambda row:str(row.get("occurred_at") or ""),reverse=True)
                 return 200,{"ok":True,"xp":xp_rows,"checkins":checks[:100]}
         # Auxiliary workflows are served from ecosystem.sqlite3. Never accept XP values
@@ -503,6 +691,10 @@ class MainBotAPI(EcosystemAPI):
             body["xp_reward"] = 0; body["xp_participant"] = 0; body["xp_referrer"] = 0
         if path == "/api/contributions/decision": body["xp_reward"] = 0
         if path == "/api/campaigns": body["inviter_xp"] = 0; body["invitee_xp"] = 0
+        if method == "POST" and path == "/api/checkins" and str(body.get("entity_type") or "") in {"location","venue_branch"}:
+            current={(item["entity_type"],item["entity_id"]) for item in self._source_checkin_targets()}
+            if (str(body.get("entity_type") or ""),str(body.get("entity_id") or "")) not in current:
+                raise HttpError(404,"Target is no longer in the published bot catalog")
         status, result = super().dispatch(method, path, body, uid)
         if path == "/api/checkins" and isinstance(result,dict):
             try:

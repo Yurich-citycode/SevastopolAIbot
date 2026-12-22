@@ -6,7 +6,8 @@ The Mini App frontend is served as static content from the existing GitHub Pages
 
 - Canonical Passport_ID, Telegram identity, XP/rank, membership, profile fields and privacy consents remain in the existing `STATE_FILE` / `bot_state.json` handled by the main bot.
 - Mini App passport reads are built from the live bot process. Profile/privacy writes and registrations to existing bot events are dispatched onto the bot's asyncio loop and saved through the existing state writer.
-- `ecosystem.sqlite3` is stored beside the configured state file. It supports app-specific workflow records and a refreshed projection of main passport fields for scoped workflows; it does not replace `bot_state.json` as source of truth. The bot's daily backup job includes a SQLite online backup of this file and retains it using the existing backup retention setting.
+- `ecosystem.sqlite3` is stored beside the configured state file. It supports app-specific workflow records and a refreshed projection of main passport fields for scoped workflows; it does not replace `bot_state.json` as source of truth. The bot's daily backup job includes a SQLite online backup of this file and retains it using the existing backup retention setting. Route progress/check-ins remain in the existing `route_data.sqlite3` and are also included in daily backups.
+- The Mini App reads the main bot's published route catalogue and its `RoutePoints` sheet, and uses the existing route check-in/XP rules. GPS requires the passport's geo-consent; route QR scans still require GPS confirmation at the point. Admins can issue a route QR in the Mini App with a 10-minute TTL or use `/routeqr ROUTE_ID POINT_ID [TTL_SECONDS]`; revocation is supported and stored tokens are SHA-256 hashes. Location and food-place targets are synchronized from current published sheet rows with valid coordinates into the auxiliary store; those visits are recorded with no XP award. If the source sheet has no `RoutePoints` rows, route check-in cards correctly show that points are unavailable instead of inventing data.
 - The web API never accepts XP values from the Mini App. New event creation/publishing and contribution moderation through this API set XP awards to zero; existing main-bot XP awards and membership logic are unchanged. Published auxiliary events may accept GPS/QR attendance, but that flow cannot self-award XP in the main Passport. Existing bot events keep their organizer-confirmed check-in rule.
 
 ## Enable behind HTTPS
@@ -30,7 +31,8 @@ Telegram `initData` is HMAC-validated using the configured main bot token, rejec
 ## Local checks
 
 ```bash
-python -m pytest -q tests/test_ecosystem_main_bridge.py
+python -m pytest -q tests/test_ecosystem_main_bridge.py tests/test_route_store.py
+python tests/test_routes_core.py
 python -m pytest -q citycode_clone/tests/test_ecosystem_store.py citycode_clone/tests/test_ecosystem_http.py
 ```
 

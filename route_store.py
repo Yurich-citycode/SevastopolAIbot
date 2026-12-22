@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 CONTRIBUTION_TYPES = {"photo", "note", "condition", "correction"}
 MODERATION_STATES = {"pending", "approved", "rejected"}
 
@@ -59,7 +59,8 @@ CREATE INDEX IF NOT EXISTS contribution_queue ON route_contributions(moderation_
 CREATE TABLE IF NOT EXISTS route_qr (
   qr_code_id TEXT PRIMARY KEY, route_id TEXT NOT NULL, point_id TEXT NOT NULL,
   deep_link TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active'
-    CHECK(status IN ('active','revoked')), created_at TEXT NOT NULL, installed_at TEXT
+    CHECK(status IN ('active','revoked')), created_at TEXT NOT NULL, installed_at TEXT,
+  expires_at TEXT
 );
 CREATE TABLE IF NOT EXISTS analytics (
   event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, user_id TEXT NOT NULL,
@@ -109,6 +110,11 @@ class RouteStore:
                 db.execute("INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,))
             elif row["version"] > SCHEMA_VERSION:
                 raise RuntimeError("RouteStore schema is newer than this application")
+            elif row["version"] == 1:
+                columns={r[1] for r in db.execute("PRAGMA table_info(route_qr)")}
+                if "expires_at" not in columns:
+                    db.execute("ALTER TABLE route_qr ADD COLUMN expires_at TEXT")
+                db.execute("UPDATE schema_meta SET version=?",(SCHEMA_VERSION,))
             elif row["version"] < SCHEMA_VERSION:
                 raise RuntimeError("RouteStore migration is required")
 
@@ -218,6 +224,13 @@ class RouteStore:
                               (str(user_id), route_id)).fetchall()
             return list(dict.fromkeys(r["point_id"] for r in rows))
 
+    def user_checkins(self, user_id, limit=100) -> list[dict]:
+        """Return a privacy-safe history; never expose stored GPS coordinates."""
+        with self._connection() as db:
+            rows=db.execute("SELECT created_at,route_id,point_id,method,status,reason,distance_m FROM route_checkins WHERE user_id=? ORDER BY created_at DESC LIMIT ?",
+                            (str(user_id),max(1,min(500,int(limit))))).fetchall()
+            return [dict(row) for row in rows]
+
     def create_contribution(self, *, user_id, username, route_id, point_id="", kind,
                             text="", telegram_file_id="", photo_url="") -> str:
         if kind not in CONTRIBUTION_TYPES:
@@ -262,22 +275,35 @@ class RouteStore:
             return [dict(r) for r in db.execute("SELECT * FROM route_contributions WHERE public=1 AND moderation_status='approved' AND route_id=? AND (?='' OR point_id=?) ORDER BY moderated_at DESC LIMIT ?",
                 (route_id, point_id, point_id, max(1,min(100,int(limit)))))]
 
-    def issue_qr(self, *, route_id: str, point_id: str, bot_username: str) -> tuple[str, str, str]:
+    def issue_qr(self, *, route_id: str, point_id: str, bot_username: str = "",
+                 ttl_seconds: int | None = None) -> tuple[str, str, str]:
         token = secrets.token_urlsafe(32)
         qr_id = _id("qr")
-        link = f"https://t.me/{bot_username}?start=qr_{token}"
+        expires_at=None
+        if ttl_seconds is not None:
+            ttl=int(ttl_seconds)
+            if ttl<60 or ttl>86400:
+                raise ValueError("QR TTL must be between 60 and 86400 seconds")
+            expires_at=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()+ttl))
+        link = f"https://t.me/{bot_username}?start=qr_{token}" if bot_username else f"qr_{token}"
         import hashlib
         with self._connection() as db:
-            db.execute("INSERT INTO route_qr VALUES (?,?,?,?,?,?,?,?)",
-                       (qr_id, route_id, point_id, link, hashlib.sha256(token.encode()).hexdigest(), "active", _now(), None))
+            db.execute("INSERT INTO route_qr(qr_code_id,route_id,point_id,deep_link,token_hash,status,created_at,installed_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (qr_id, route_id, point_id, link, hashlib.sha256(token.encode()).hexdigest(), "active", _now(), None, expires_at))
         return qr_id, token, link
 
     def resolve_qr(self, token: str) -> dict | None:
         import hashlib
         digest = hashlib.sha256(token.encode()).hexdigest()
+        now=_now()
         with self._connection() as db:
-            row = db.execute("SELECT qr_code_id,route_id,point_id,status FROM route_qr WHERE token_hash=? AND status='active'", (digest,)).fetchone()
-            return dict(row) if row else None
+            row = db.execute("SELECT qr_code_id,route_id,point_id,status,expires_at FROM route_qr WHERE token_hash=? AND status='active'", (digest,)).fetchone()
+            if not row:
+                return None
+            if row["expires_at"] and row["expires_at"]<=now:
+                db.execute("UPDATE route_qr SET status='revoked' WHERE qr_code_id=?",(row["qr_code_id"],))
+                return None
+            return dict(row)
 
     def revoke_qr(self, qr_code_id: str) -> bool:
         with self._connection() as db:
@@ -289,6 +315,16 @@ class RouteStore:
             cur = db.execute("UPDATE route_qr SET installed_at=? WHERE qr_code_id=? AND status='active'",
                              (_now(), qr_code_id))
             return cur.rowcount == 1
+
+    def active_qr_id(self, route_id: str, point_id: str) -> str | None:
+        now=_now()
+        with self._connection() as db:
+            row=db.execute("SELECT qr_code_id FROM route_qr WHERE route_id=? AND point_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC LIMIT 1",
+                           (route_id,point_id,now)).fetchone()
+            return row["qr_code_id"] if row else None
+
+    def has_active_qr(self, route_id: str, point_id: str) -> bool:
+        return self.active_qr_id(route_id,point_id) is not None
 
     def log_event(self, event_type: str, *, user_id, route_id="", point_id="", method="", result="", details=None) -> None:
         with self._connection() as db:

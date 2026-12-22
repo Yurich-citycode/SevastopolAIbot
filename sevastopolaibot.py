@@ -3238,7 +3238,14 @@ async def cmd_route_qr(message: types.Message):
         return
     args = _cmd_args(message)
     if len(args) < 2:
-        await message.answer("Формат: /routeqr ROUTE_ID POINT_ID")
+        await message.answer("Формат: /routeqr ROUTE_ID POINT_ID [TTL_SECONDS]")
+        return
+    try:
+        qr_ttl = int(args[2]) if len(args) > 2 else None
+        if qr_ttl is not None and not 60 <= qr_ttl <= 86400:
+            raise ValueError
+    except ValueError:
+        await message.answer("TTL QR: целое число от 60 до 86400 секунд.")
         return
     item = find_route_by_key(args[0])
     point = next((p for p in route_points_for(item or {}) if p["point_id"] == args[1]), None)
@@ -3248,7 +3255,7 @@ async def cmd_route_qr(message: types.Message):
         return
     try:
         bot_username = (await bot.get_me()).username
-        qr_id, token, link = store.issue_qr(route_id=route_key_of(item), point_id=point["point_id"], bot_username=bot_username)
+        qr_id, token, link = store.issue_qr(route_id=route_key_of(item), point_id=point["point_id"], bot_username=bot_username, ttl_seconds=qr_ttl)
     except Exception:
         logger.exception("QR issue failed")
         await message.answer("Не удалось создать QR. Проверь журнал бота.")
@@ -3256,7 +3263,8 @@ async def cmd_route_qr(message: types.Message):
     await message.answer(
         f"QR создан: {qr_id} · {esc(point['title'])}\n"
         f"Ссылка для генерации физического QR:\n{link}\n\n"
-        f"Секрет показывается только сейчас. Отзыв: /routeqr_revoke {qr_id}",
+        f"Секрет показывается только сейчас. Срок: {'не ограничен' if qr_ttl is None else str(qr_ttl) + ' сек.'}. "
+        f"Отзыв: /routeqr_revoke {qr_id}",
         disable_web_page_preview=True,
     )
 

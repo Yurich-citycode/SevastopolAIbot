@@ -51,6 +51,8 @@ class RouteStoreTests(unittest.TestCase):
         qr_id, token, link = self.store.issue_qr(route_id="R", point_id="P", bot_username="ExampleBot")
         self.assertIn("qr_" + token, link)
         self.assertEqual(self.store.resolve_qr(token)["point_id"], "P")
+        self.assertTrue(self.store.has_active_qr("R", "P"))
+        self.assertFalse(self.store.has_active_qr("R", "other"))
         self.assertIsNone(self.store.resolve_qr("wrong"))
         self.assertTrue(self.store.mark_qr_installed(qr_id))
         with self.store._connection() as db:
@@ -60,6 +62,40 @@ class RouteStoreTests(unittest.TestCase):
         with self.store._connection() as db:
             stored = db.execute("SELECT token_hash FROM route_qr").fetchone()[0]
             self.assertNotEqual(stored, token)
+
+    def test_activity_history_never_returns_raw_coordinates(self):
+        self.store.record_checkin(user_id=42, username="user", route_id="R", point_id="P", method="gps",
+            verified=True, latitude=44.6, longitude=33.5, distance_m=12, xp=0)
+        rows=self.store.user_checkins(42)
+        self.assertEqual(rows[0]["route_id"],"R")
+        self.assertEqual(rows[0]["point_id"],"P")
+        self.assertNotIn("latitude",rows[0])
+        self.assertNotIn("longitude",rows[0])
+
+    def test_qr_ttl_expires_and_is_hidden_from_active_lookup(self):
+        qr_id,token,_=self.store.issue_qr(route_id="R",point_id="P",ttl_seconds=600)
+        with self.store._connection() as db:
+            row=db.execute("SELECT expires_at FROM route_qr WHERE qr_code_id=?",(qr_id,)).fetchone()
+            self.assertTrue(row["expires_at"])
+            db.execute("UPDATE route_qr SET expires_at='2000-01-01T00:00:00Z' WHERE qr_code_id=?",(qr_id,))
+        self.assertIsNone(self.store.resolve_qr(token))
+        self.assertIsNone(self.store.active_qr_id("R","P"))
+
+    def test_schema_v1_migrates_route_qr_expiration_column(self):
+        path=Path(self.tmp.name)/"v1.sqlite3"
+        import sqlite3
+        with sqlite3.connect(path) as db:
+            db.executescript("""
+            CREATE TABLE schema_meta(version INTEGER NOT NULL);
+            INSERT INTO schema_meta VALUES(1);
+            CREATE TABLE route_qr(qr_code_id TEXT PRIMARY KEY,route_id TEXT NOT NULL,point_id TEXT NOT NULL,
+              deep_link TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,status TEXT NOT NULL DEFAULT 'active',
+              created_at TEXT NOT NULL,installed_at TEXT);
+            """)
+        migrated=RouteStore(path)
+        with migrated._connection() as db:
+            self.assertIn("expires_at",{r[1] for r in db.execute("PRAGMA table_info(route_qr)")})
+            self.assertEqual(db.execute("SELECT version FROM schema_meta").fetchone()[0],2)
 
     def test_integrity(self):
         self.assertEqual(self.store.integrity_check(), "ok")
