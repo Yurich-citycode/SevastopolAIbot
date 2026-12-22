@@ -107,11 +107,20 @@ def env_ids(name: str) -> list[int]:
 
 load_env()
 
+TEST_MODE = (env_str("TEST_MODE", "0") == "1")
 TG_TOKEN = env_str("TG_TOKEN") or env_str("BOT_TOKEN")
-SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
-if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
-    logger.info("SPREADSHEET_ID в настройках устарел — читаю новую таблицу %s", DEFAULT_SPREADSHEET_ID)
-    SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
+# Never point an isolated TEST bot at the live spreadsheet by implicit default.
+# TEST without an explicit test sheet uses only the bundled read-only XLSX snapshot.
+if TEST_MODE:
+    SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "").strip()
+    if SPREADSHEET_ID == DEFAULT_SPREADSHEET_ID or SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+        logger.error("TEST_MODE refused a known live spreadsheet ID; using bundled local snapshot")
+        SPREADSHEET_ID = ""
+else:
+    SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
+    if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+        logger.info("SPREADSHEET_ID в настройках устарел — читаю новую таблицу %s", DEFAULT_SPREADSHEET_ID)
+        SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
 
 # Владельцы — полные права, их может быть несколько (OWNER_IDS через запятую).
 # Старые одиночные OWNER_ID и ADMIN_ID тоже понимаем.
@@ -143,7 +152,6 @@ STATE_FILE = env_str("STATE_FILE", "bot_state.json")
 # читаются здесь и печатаются в диагностике при старте — чтобы не было
 # сюрпризов вида «тестовый бот писал в рабочую таблицу».
 BOT_LABEL = env_str("BOT_LABEL", "Sevastopol AI")
-TEST_MODE = (env_str("TEST_MODE", "0") == "1")
 PAYMENTS_ENABLED = (env_str("PAYMENTS_ENABLED", "0") == "1")
 CHANNEL_PUBLISH_ENABLED = (env_str("CHANNEL_PUBLISH_ENABLED", "0") == "1")
 
@@ -234,10 +242,15 @@ LOCAL_XLSX = Path(__file__).resolve().with_name("Sevastopol AI База.xlsx")
 
 
 async def _open_excel():
-    """Копия из Google Sheets; если Google недоступен или таблица закрыта — локальный файл."""
+    """Open explicit sheet or bundled snapshot; TEST never silently reads live data."""
     loop = asyncio.get_running_loop()
+    if not SPREADSHEET_ID:
+        if not LOCAL_XLSX.exists():
+            raise FileNotFoundError(f"No isolated spreadsheet configured and snapshot is missing: {LOCAL_XLSX}")
+        logger.info("TEST/local mode: reading bundled read-only snapshot %s", LOCAL_XLSX.name)
+        return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
     url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=xlsx"
-    logger.info("🔄 Кэш: обновление из Google Sheets")
+    logger.info("🔄 Кэш: обновление из configured spreadsheet")
     try:
         content = await loop.run_in_executor(None, _download_xlsx, url)
         return await loop.run_in_executor(None, pd.ExcelFile, io.BytesIO(content))
@@ -4932,8 +4945,7 @@ def citycode_diagnostic() -> str:
     """
     lines = ["", "=" * 62, "  ДИАГНОСТИКА ЗАПУСКА", "=" * 62]
     lines.append(f"  Бот:              {BOT_LABEL}")
-    token_hint = f"{TG_TOKEN[:10]}…" if TG_TOKEN else "НЕТ ТОКЕНА"
-    lines.append(f"  Токен:            {token_hint}")
+    lines.append(f"  Токен:            {'задан (значение скрыто)' if TG_TOKEN else 'НЕТ ТОКЕНА'}")
     lines.append(f"  Файл состояния:   {STATE_FILE}")
     lines.append(f"  Папка бэкапов:    {BACKUP_DIR}")
     lines.append(f"  Google-таблица:   {SPREADSHEET_ID}")
@@ -4955,9 +4967,10 @@ def citycode_diagnostic() -> str:
             warnings.append("STATE_FILE не переопределён — совпадает с основным ботом")
         if BACKUP_DIR == "backups":
             warnings.append("BACKUP_DIR не переопределён — бэкапы попадут к основному")
-        if SPREADSHEET_ID == DEFAULT_SPREADSHEET_ID:
-            lines.append("  ⚠️  Таблица — рабочая. Клон только читает её, но лучше")
-            lines.append("      указать тестовую: SPREADSHEET_ID=…")
+        if not SPREADSHEET_ID:
+            lines.append("  ✅ Google Sheets не подключена; используется локальный read-only snapshot")
+        elif SPREADSHEET_ID == DEFAULT_SPREADSHEET_ID or SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+            warnings.append("TEST_MODE указывает на известную рабочую таблицу")
         if not PAYMENTS_ENABLED:
             lines.append("  ✅ Платежи выключены — реальных списаний не будет")
         if warnings:
@@ -4975,18 +4988,20 @@ def citycode_diagnostic() -> str:
 
 
 def citycode_isolation_ok() -> bool:
-    """Тестовый режим требует своей state-файлы и папки бэкапов."""
+    """Fail closed unless TEST storage/sheets/side-effect switches are isolated."""
     if not TEST_MODE:
         return True
-    return STATE_FILE != "bot_state.json" and BACKUP_DIR != "backups"
+    isolated_paths = STATE_FILE != "bot_state.json" and BACKUP_DIR != "backups"
+    isolated_sheet = SPREADSHEET_ID not in ({DEFAULT_SPREADSHEET_ID} | OLD_SPREADSHEET_IDS)
+    side_effects_disabled = not PAYMENTS_ENABLED and not CHANNEL_PUBLISH_ENABLED
+    return isolated_paths and isolated_sheet and side_effects_disabled
 
 
 async def main():
+    # HTML widgets are an optional enhancement; standard Telegram UI must remain
+    # available when the Bot API/client does not expose widget methods.
     if not hasattr(Bot, "send_widget") or not hasattr(Bot, "answer_widget_query"):
-        print("❌ Для HTML-меню нужен aiogram 3.32 с поддержкой Bot API 10.4. "
-              "Обнови requirements.txt, перезапусти среду Colab (Runtime → Restart session) "
-              "и заново выполни ячейки.", flush=True)
-        sys.exit(4)
+        logger.info("HTML widgets unavailable; standard Telegram menu remains enabled")
     load_state()
     warn_insecure_files()
     print(citycode_diagnostic(), flush=True)
