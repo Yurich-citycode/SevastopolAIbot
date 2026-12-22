@@ -13,6 +13,7 @@ import random
 import time
 import re
 import sys
+import threading
 import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +33,7 @@ from aiogram.types import (
     KeyboardButton,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
+    WebAppInfo,
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
@@ -136,6 +138,13 @@ if not NEWS_CHANNEL_URL.startswith(("http://", "https://")):
 SUGGEST_FORM_URL = env_str("SUGGEST_FORM_URL", DEFAULT_SUGGEST_FORM_URL)
 REFRESH_SECONDS = env_int("REFRESH_SECONDS", 600)
 STATE_FILE = env_str("STATE_FILE", "bot_state.json")
+MINIAPP_URL = env_str("MINIAPP_URL", "").strip()
+MINIAPP_HTTP_HOST = env_str("MINIAPP_HTTP_HOST", "127.0.0.1")
+MINIAPP_HTTP_PORT = env_int("MINIAPP_HTTP_PORT", 8787) or 8787
+ECOSYSTEM_DB_PATH = env_str("ECOSYSTEM_DB_PATH", str(Path(STATE_FILE).expanduser().resolve().parent / "ecosystem.sqlite3"))
+if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
+    logger.warning("MINIAPP_URL must be HTTPS; the Mini App button is disabled")
+    MINIAPP_URL = ""
 
 # ────────────────────── кэш ──────────────────────
 
@@ -753,8 +762,10 @@ def save_state():
         os.replace(tmp, STATE_FILE)
         if os.name == "posix":
             os.chmod(STATE_FILE, 0o600)
+        return True
     except Exception as e:
         logger.warning("Не удалось сохранить состояние: %s", e)
+        return False
 
 
 def migrate_passport(p: dict) -> dict:
@@ -790,6 +801,11 @@ def migrate_passport(p: dict) -> dict:
     p.setdefault("member_plan", None)  # None | basic | founder
     p.setdefault("member_referral_paid_ts", [])  # даты оплативших рефералов (лимит 6/год)
     p.setdefault("source", None)  # первая метка src_… из /start (QR, пост, партнёр)
+    p.setdefault("profile", {})  # Mini App fields editable by the passport owner only
+    p.setdefault("public_profile", False)
+    p.setdefault("consent_geo_at", None)
+    p.setdefault("consent_public_content_at", None)
+    p.setdefault("consent_notifications_at", None)
     p.setdefault("active_days", [])  # [YYYY-MM-DD] последние 60 дней с действиями — для антифарма рефералов
     p.setdefault("real_action_days", [])  # дни, где было что-то кроме кнопки меню
     p.setdefault("cohort", "beta")  # метка волны (beta / alpha / public) для переноса без потерь
@@ -1520,6 +1536,7 @@ def handle_book_purchased(user_id: int) -> int:
 # ────────────────────── вспомогательное ──────────────────────
 
 bot: Bot | None = None
+MINIAPP_STORE = None
 cache_task: asyncio.Task | None = None
 maintenance_task: asyncio.Task | None = None
 dp = Dispatcher()
@@ -1559,10 +1576,12 @@ async def flood_middleware(handler, event, data):
 # Регистрирую сразу после создания dp — до обработчиков, которые ловят всё подряд.
 alive_map.register(dp, get_places=get_places_from_sheet, pick=pick)
 
+passport_reply_button = (KeyboardButton(text="🛂 City Passport", web_app=WebAppInfo(url=MINIAPP_URL))
+                         if MINIAPP_URL else KeyboardButton(text="🛂 City Passport"))
 main_reply_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🏠 Главное меню"), KeyboardButton(text="💬 Связь")],
-        [KeyboardButton(text="🛂 City Passport")],
+        [passport_reply_button],
         [KeyboardButton(text="👥 Пригласить друга")],
     ],
     resize_keyboard=True,
@@ -1961,15 +1980,18 @@ def create_route_carousel(places, index: int, category_key: str, user_id=None):
 # ────────────────────── меню ──────────────────────
 
 def get_main_inline_kb():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🍽 Где поесть", callback_data="food_menu"), InlineKeyboardButton(text="📍 Локации", callback_data="loc_menu")],
-            [InlineKeyboardButton(text="📅 События", callback_data="events_menu"), InlineKeyboardButton(text="🗺 Маршруты", callback_data="routes_menu")],
-            [InlineKeyboardButton(text="🗺 Живая карта", callback_data="alive:panel")],
-            [InlineKeyboardButton(text="📰 Новости города", url=NEWS_CHANNEL_URL)],
-            [InlineKeyboardButton(text="✍️ Предложить место", url=SUGGEST_FORM_URL)],
-        ]
-    )
+    rows = [
+        [InlineKeyboardButton(text="🍽 Где поесть", callback_data="food_menu"), InlineKeyboardButton(text="📍 Локации", callback_data="loc_menu")],
+        [InlineKeyboardButton(text="📅 События", callback_data="events_menu"), InlineKeyboardButton(text="🗺 Маршруты", callback_data="routes_menu")],
+        [InlineKeyboardButton(text="🗺 Живая карта", callback_data="alive:panel")],
+    ]
+    if MINIAPP_URL:
+        rows.append([InlineKeyboardButton(text="🛂 City Passport · Mini App", web_app=WebAppInfo(url=MINIAPP_URL))])
+    rows.extend([
+        [InlineKeyboardButton(text="📰 Новости города", url=NEWS_CHANNEL_URL)],
+        [InlineKeyboardButton(text="✍️ Предложить место", url=SUGGEST_FORM_URL)],
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def show_food_menu(call: types.CallbackQuery, state: FSMContext):
@@ -3769,6 +3791,18 @@ def backup_state(now: datetime | None = None) -> str | None:
                 os.remove(os.path.join(BACKUP_DIR, f))
         except Exception:
             logger.exception("Could not back up SQLite route data")
+    if MINIAPP_STORE is not None:
+        ecosystem_dst = os.path.join(BACKUP_DIR, f"ecosystem-{now.strftime('%Y-%m-%d')}.sqlite3")
+        try:
+            MINIAPP_STORE.backup_to(ecosystem_dst)
+            if os.name == "posix":
+                os.chmod(ecosystem_dst, 0o600)
+            old_ecosystem = sorted(f for f in os.listdir(BACKUP_DIR)
+                                   if f.startswith("ecosystem-") and f.endswith(".sqlite3"))
+            for f in old_ecosystem[:-BACKUP_KEEP]:
+                os.remove(os.path.join(BACKUP_DIR, f))
+        except Exception:
+            logger.exception("Could not back up Mini App ecosystem data")
     return dst
 
 
@@ -4619,8 +4653,28 @@ async def main():
         sys.exit(2)
     if not all_admin_ids():
         logger.warning("Админы не заданы: /admin и пересылка предложений с формы отключены")
-    global bot
+    global bot, MINIAPP_STORE
     bot = Bot(token=TG_TOKEN)
+    MINIAPP_STORE = None
+    miniapp_server = None
+    miniapp_thread = None
+    if MINIAPP_URL:
+        try:
+            from ecosystem_http import create_server as create_miniapp_server
+            os.environ.setdefault("ECOSYSTEM_DB_PATH", ECOSYSTEM_DB_PATH)
+            miniapp_server = create_miniapp_server(
+                MINIAPP_HTTP_HOST, MINIAPP_HTTP_PORT,
+                bot_module=sys.modules[__name__], loop=asyncio.get_running_loop(),
+            )
+            MINIAPP_STORE = miniapp_server.api.store
+            miniapp_thread = threading.Thread(target=miniapp_server.serve_forever,
+                                              name="city-passport-http", daemon=True)
+            miniapp_thread.start()
+            logger.info("City Passport Mini App/API listening on %s:%s", MINIAPP_HTTP_HOST, MINIAPP_HTTP_PORT)
+        except Exception:
+            logger.exception("Mini App URL is configured but its API could not start; refusing partial startup")
+            await bot.session.close()
+            raise
     logger.info("Первое обновление кэша таблиц...")
     try:
         await asyncio.wait_for(refresh_cache_once(), timeout=120)
@@ -4658,6 +4712,11 @@ async def main():
     try:
         await dp.start_polling(bot)
     finally:
+        if miniapp_server is not None:
+            miniapp_server.shutdown()
+            miniapp_server.server_close()
+            if miniapp_thread is not None:
+                miniapp_thread.join(timeout=3)
         await bot.session.close()
         save_state()
 

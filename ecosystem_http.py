@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Authenticated Mini App API for the main Sevastopol AI bot."""
+from __future__ import annotations
+
+import base64
+import hashlib
+from datetime import datetime, timedelta, timezone
+import io
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import secrets
+import sqlite3
+import time
+import threading
+import urllib.parse
+import qrcode
+from qrcode.image.svg import SvgPathImage
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+try:
+    from .ecosystem_store import EcosystemStore
+    from . import ecosystem_passport_rules as passport_rules
+except ImportError:  # direct script execution inside citycode_clone/
+    from ecosystem_store import EcosystemStore
+    import ecosystem_passport_rules as passport_rules
+
+BASE_DIR = Path(__file__).resolve().parent
+APP_DIR = BASE_DIR / "miniapp" / "app"
+MAX_BODY = 32 * 1024
+MAX_AUTH_AGE = 24 * 60 * 60
+LOG = logging.getLogger("ecosystem_http")
+
+
+def _validated_main_db_path(raw: str) -> Path:
+    candidate = Path(raw or "ecosystem.sqlite3").expanduser()
+    if not candidate.is_absolute():
+        candidate = (BASE_DIR / candidate).resolve()
+    if candidate.name != "ecosystem.sqlite3":
+        raise RuntimeError("ECOSYSTEM_DB_PATH filename must be ecosystem.sqlite3")
+    return candidate
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, message: str, details=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.details = details or {}
+
+
+class EcosystemAPI:
+    def __init__(self, store: EcosystemStore, bot_token: str):
+        if not bot_token or ":" not in bot_token:
+            raise ValueError("TG_TOKEN is required")
+        self.store = store
+        self.bot_token = bot_token
+
+    def verify_init_data(self, raw: str, *, now: int | None = None) -> dict:
+        if not raw or len(raw) > 12_000:
+            raise HttpError(401, "Telegram initData missing or malformed")
+        try:
+            pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=True)
+        except ValueError as exc:
+            raise HttpError(401, "Telegram initData malformed") from exc
+        data = {}
+        for key, value in pairs:
+            if key in data:
+                raise HttpError(401, "Duplicate initData field")
+            data[key] = value
+        received_hash = data.pop("hash", "")
+        if not received_hash:
+            raise HttpError(401, "Telegram signature missing")
+        check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
+        secret = hmac.new(b"WebAppData", self.bot_token.encode("utf-8"), hashlib.sha256).digest()
+        expected = hmac.new(secret, check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, received_hash):
+            raise HttpError(401, "Telegram signature invalid")
+        try:
+            auth_date = int(data.get("auth_date", ""))
+            user = json.loads(data.get("user", ""))
+            telegram_id = int(user["id"])
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+            raise HttpError(401, "Telegram user data invalid") from exc
+        current = int(time.time() if now is None else now)
+        age = current - auth_date
+        if age < -30 or age > MAX_AUTH_AGE:
+            raise HttpError(401, "Telegram initData expired")
+        if telegram_id <= 0:
+            raise HttpError(401, "Telegram user ID invalid")
+        return {"telegram_id": telegram_id,
+                "username": str(user.get("username") or "")[:64],
+                "display_name": " ".join(str(user.get("first_name") or "")[:128].split()),
+                "auth_date": auth_date}
+
+    @staticmethod
+    def _parse_json(raw: bytes) -> dict:
+        if not raw:
+            return {}
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HttpError(400, "Request body must be valid JSON") from exc
+        if not isinstance(body, dict):
+            raise HttpError(400, "Request body must be a JSON object")
+        return body
+
+    def _identity(self, raw_init_data: str) -> dict:
+        identity = self.verify_init_data(raw_init_data)
+        self.store.ensure_user(identity["telegram_id"], identity["username"], identity["display_name"])
+        return identity
+
+    @staticmethod
+    def _membership(passport: dict) -> str:
+        until = passport.get("member_until")
+        status = str(passport.get("citycode_status") or "GUEST")
+        if status != "MEMBER" or not until:
+            return "none"
+        if str(until) <= time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()):
+            return "none"
+        return str(passport.get("citycode_plan") or "basic").lower()
+
+    def _me(self, uid: int) -> dict:
+        p = self.store.get_passport(uid, viewer_id=uid)
+        if p is None:
+            raise HttpError(404, "Passport not found")
+        xp = int(p.get("xp_balance") or 0)
+        roles = self.store.user_roles(uid)
+        role_names = sorted({row["role"] for row in roles})
+        role = next((r for r in ("admin", "owner", "verified_creator", "campaign_partner", "organizer", "partner_manager", "venue_manager", "user") if r in role_names), "user")
+        membership = self._membership(p)
+        return {"ok": True, "user": {"telegram_id": uid, "display_name": p.get("display_name", ""),
+            "passport_id": p.get("passport_id"), "xp": xp, "level": passport_rules.calculate_level(xp),
+            "rank": passport_rules.get_rank(xp), "progress":passport_rules.progress_for_xp(xp), "membership": membership,
+            "membership_until": p.get("member_until") if membership != "none" else None,
+            "role": role, "roles": roles}}
+
+    def dispatch(self, method: str, path: str, body: dict, uid: int) -> tuple[int, dict]:
+        if method == "GET" and path == "/api/me":
+            return 200, self._me(uid)
+        if method == "GET" and path in {"/api/passport", "/api/privacy"}:
+            p = self.store.get_passport(uid, viewer_id=uid)
+            if not p: raise HttpError(404, "Passport not found")
+            xp = int(p.get("xp_balance") or 0)
+            return 200, {"ok": True, "passport": {"passport_id":p["passport_id"], "display_name":p["display_name"],
+                "created_at":p["created_at"], "xp":xp, "level":passport_rules.calculate_level(xp),
+                "rank":passport_rules.get_rank(xp), "membership":self._membership(p),
+                "membership_until":p.get("member_until"), "public_profile":bool(p.get("public_profile")),
+                "consent_geo":bool(p.get("consent_geo_at")),
+                "consent_public_content":bool(p.get("consent_public_content_at")),
+                "consent_notifications":bool(p.get("consent_notifications_at")), "profile":p.get("profile",{})}}
+        if method == "GET" and path == "/api/activity":
+            return 200, {"ok":True, **self.store.user_activity(uid,viewer_id=uid)}
+        if method == "GET" and path == "/api/events":
+            return 200, {"ok":True,"events":self.store.published_events(uid)}
+        if method == "GET" and path == "/api/partners":
+            return 200,{"ok":True,"partners":self.store.public_venues()}
+        if method == "GET" and path == "/api/perks":
+            return 200,{"ok":True,"perks":self.store.active_privileges()}
+        if method == "GET" and path == "/api/growth":
+            roles={r["role"] for r in self.store.user_roles(uid)}
+            if not roles.intersection({"verified_creator","campaign_partner","owner","admin"}):
+                raise HttpError(403,"Creator/partner workspace role required")
+            campaigns=self.store.owned_campaigns(uid)
+            return 200,{"ok":True,"campaigns":campaigns,"referrals":self.store.referral_summary(uid)}
+        if method == "GET" and path == "/api/workspace":
+            return 200,{"ok":True,"workspace":self.store.workspace_summary(uid)}
+        if method == "GET" and path == "/api/admin/summary":
+            return 200,{"ok":True,"summary":self.store.admin_summary(uid)}
+        if method == "GET" and path == "/api/roles":
+            return 200,{"ok":True,"roles":self.store.user_roles(uid)}
+        if method == "GET" and path == "/api/contributions":
+            return 200, {"ok":True,"contributions":self.store.user_contributions(uid)}
+        if method == "GET" and path == "/api/referrals":
+            return 200, {"ok":True,"summary":self.store.referral_summary(uid)}
+        if method == "GET" and path == "/api/creator/application":
+            return 200, {"ok":True,"application":self.store.creator_application_status(uid)}
+        if method == "GET" and path == "/api/sections":
+            me=self._me(uid)["user"]
+            roles=set(me["roles"] and [r["role"] for r in me["roles"]])
+            sections={"passport":{"open":True},"activity":{"open":True},"events":{"open":True},
+                      "contributions":{"open":True},"creator":{"open":True},
+                      "organizer":{"open":"organizer" in roles or "owner" in roles or "admin" in roles},
+                      "venue":{"open":"venue_manager" in roles or "partner_manager" in roles or "owner" in roles or "admin" in roles},
+                      "admin":{"open":"owner" in roles or "admin" in roles}}
+            return 200,{"ok":True,"sections":sections}
+        if method != "POST":
+            raise HttpError(404,"API route not found")
+        if path == "/api/profile":
+            updates=body.get("profile")
+            if not isinstance(updates,dict): raise HttpError(400,"profile object is required")
+            if any(not isinstance(v,(str,list)) for v in updates.values()): raise HttpError(400,"unsupported profile value")
+            if len(json.dumps(updates,ensure_ascii=False))>4000: raise HttpError(400,"profile data too large")
+            self.store.set_profile_fields(uid,updates,actor_id=uid)
+            return 200,{"ok":True,"passport":self.dispatch("GET","/api/passport",{},uid)[1]["passport"]}
+        if path == "/api/privacy":
+            allowed={"public_profile","consent_geo","consent_public_content","consent_notifications"}
+            if set(body)-allowed or any(not isinstance(v,bool) for v in body.values()): raise HttpError(400,"privacy fields must be boolean")
+            self.store.update_privacy(uid,actor_id=uid,**body)
+            return 200,{"ok":True,"privacy":self.dispatch("GET","/api/privacy",{},uid)[1]["passport"]}
+        if path == "/api/checkins":
+            method_name=str(body.get("method") or "")
+            if method_name not in {"gps","qr"}: raise HttpError(400,"Mini App allows user-initiated GPS or QR check-ins")
+            result=self.store.record_checkin(uid,str(body.get("entity_type") or ""),str(body.get("entity_id") or ""),
+                method=method_name,idempotency_key=str(body.get("idempotency_key") or secrets.token_urlsafe(24)),
+                lat=body.get("lat"),lon=body.get("lon"),accuracy_m=body.get("accuracy_m"),qr_token=body.get("qr_token"),requester_id=uid)
+            return 200,{"ok":True,"checkin":result,"passport":self.dispatch("GET","/api/me",{},uid)[1]["user"]}
+        if path == "/api/events/geofence":
+            event_id=str(body.get("event_id") or "")
+            try:
+                latitude=float(body["latitude"]);longitude=float(body["longitude"])
+            except (KeyError,TypeError,ValueError) as exc: raise HttpError(400,"latitude and longitude are required") from exc
+            self.store.set_geo_entity("event",event_id,latitude,longitude,actor_id=uid,
+                radius_m=body.get("radius_m",100),accuracy_policy_m=body.get("accuracy_policy_m",100),
+                repeat_after_seconds=body.get("repeat_after_seconds",0),xp_reward=body.get("xp_reward",0),active=True)
+            return 200,{"ok":True,"event_id":event_id}
+        if path == "/api/events/qr":
+            event_id=str(body.get("event_id") or "")
+            expires_at=body.get("expires_at") or (datetime.now(timezone.utc)+timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            qr=self.store.issue_qr("event",event_id,created_by=uid,expires_at=expires_at)
+            image=qrcode.make(qr["token"],image_factory=SvgPathImage,box_size=8,border=2)
+            output=io.BytesIO();image.save(output)
+            return 201,{"ok":True,"qr_id":qr["qr_id"],"token":qr["token"],"image":"data:image/svg+xml;base64,"+base64.b64encode(output.getvalue()).decode("ascii"),"expires_at":expires_at}
+        if path == "/api/events/qr/revoke":
+            changed=self.store.revoke_qr(str(body.get("qr_id") or ""),actor_id=uid,reason=str(body.get("reason") or "")[:500])
+            return 200,{"ok":True,"revoked":changed}
+        if path == "/api/events/create":
+            required=("type","title","starts_at","ends_at")
+            if any(not str(body.get(key) or "").strip() for key in required): raise HttpError(400,"type, title, starts_at and ends_at are required")
+            fields={key:body[key] for key in ("description","timezone","venue_entity_type","venue_entity_id","address","latitude","longitude","registration_mode","registration_deadline","checkin_mode","xp_participant","xp_referrer","payload_json") if key in body}
+            event_id="event_"+secrets.token_hex(12)
+            self.store.create_event(event_id=event_id,organizer_id=uid,type=str(body["type"])[:60],title=str(body["title"])[:180],
+                starts_at=str(body["starts_at"]),ends_at=str(body["ends_at"]),capacity=body.get("capacity"),status="draft",**fields)
+            return 201,{"ok":True,"event_id":event_id,"status":"draft"}
+        if path == "/api/events/publish":
+            status=str(body.get("status") or "published")
+            changed=self.store.publish_event(str(body.get("event_id") or ""),actor_id=uid,status=status,reason=str(body.get("reason") or "")[:500])
+            if not changed: raise HttpError(404,"Event not found")
+            if status=="published" and body.get("latitude") is not None and body.get("longitude") is not None:
+                self.store.set_geo_entity("event",str(body.get("event_id") or ""),float(body["latitude"]),float(body["longitude"]),
+                    actor_id=uid,radius_m=body.get("radius_m",100),accuracy_policy_m=body.get("accuracy_policy_m",100),
+                    repeat_after_seconds=body.get("repeat_after_seconds",0),xp_reward=body.get("xp_reward",0),active=True)
+            return 200,{"ok":True,"status":status}
+        if path == "/api/events/register":
+            event_id=str(body.get("event_id") or "")
+            action=str(body.get("action") or "register")
+            result=self.store.register_event(event_id,uid,actor_id=uid,action=action)
+            return 200,result
+        if path == "/api/contributions":
+            consent=body.get("consent_public",False)
+            if not isinstance(consent,bool): raise HttpError(400,"consent_public must be boolean")
+            cid=self.store.create_contribution(uid,str(body.get("entity_type") or ""),str(body.get("entity_id") or ""),
+                str(body.get("kind") or "note"),text=str(body.get("text") or ""),
+                telegram_file_id=str(body.get("telegram_file_id") or ""),
+                photo_url=str(body.get("photo_url") or ""),consent_public=consent)
+            return 201,{"ok":True,"contribution_id":cid}
+        if path == "/api/creator/applications":
+            if body.get("consent") is not True: raise HttpError(400,"explicit application consent is required")
+            links=body.get("links") or []; topics=body.get("topics") or []
+            if not isinstance(links,list) or not isinstance(topics,list) or len(links)>10 or len(topics)>20:
+                raise HttpError(400,"invalid application fields")
+            application_id=self.store.create_creator_application(uid,brand_name=str(body.get("brand_name") or "")[:120],
+                links=[str(x)[:300] for x in links],topics=[str(x)[:80] for x in topics],
+                city=str(body.get("city") or "")[:80],contact=str(body.get("contact") or "")[:120],consent=True)
+            return 201,{"ok":True,"application_id":application_id}
+        if path == "/api/referrals/attribute":
+            code=str(body.get("code") or "")[:128]
+            with self.store._db() as db:
+                campaign=db.execute("SELECT owner_id FROM campaigns WHERE code=? AND status='active'",(code,)).fetchone()
+            if not campaign: return 200,{"ok":False,"attributed":False}
+            attributed=self.store.attribute_referral(uid,int(campaign["owner_id"]),code,actor_id=uid)
+            return 200,{"ok":True,"attributed":bool(attributed),"reward_xp":0}
+        if path == "/api/admin/roles/grant":
+            grant=self.store.grant_role(int(body.get("subject_id")),str(body.get("role") or ""),granted_by=uid,
+                permissions=body.get("permissions") or [],scope_type=str(body.get("scope_type") or "global"),
+                scope_id=str(body.get("scope_id") or ""),expires_at=body.get("expires_at"),reason=str(body.get("reason") or "")[:500])
+            return 201,{"ok":True,"grant_id":grant}
+        if path == "/api/admin/roles/revoke":
+            changed=self.store.revoke_role(str(body.get("grant_id") or ""),revoked_by=uid,reason=str(body.get("reason") or "")[:500])
+            return 200,{"ok":True,"revoked":changed}
+        if path == "/api/admin/contributions/queue":
+            rows=self.store.list_contributions(viewer_id=uid,status=str(body.get("status") or "pending"),
+                entity_type=body.get("entity_type"),entity_id=body.get("entity_id"),limit=body.get("limit",50))
+            return 200,{"ok":True,"contributions":rows}
+        if path == "/api/admin/creator-applications/queue":
+            return 200,{"ok":True,"applications":self.store.list_creator_applications(viewer_id=uid,status="applicant")}
+        if path == "/api/admin/contributions/decision":
+            result=self.store.moderate_contribution(str(body.get("contribution_id") or ""),moderator_id=uid,
+                approve=body.get("approve") is True,reason=str(body.get("reason") or "")[:500],xp_reward=int(body.get("xp_reward") or 0))
+            if result is None: raise HttpError(404,"Pending contribution not found")
+            return 200,{"ok":True,"contribution":result}
+        if path == "/api/admin/creator-applications/decision":
+            result=self.store.review_creator_application(str(body.get("application_id") or ""),reviewer_id=uid,
+                status=str(body.get("status") or "rejected"),reason=str(body.get("reason") or "")[:500])
+            if result is None: raise HttpError(404,"Pending application not found")
+            return 200,{"ok":True,"application":result}
+        raise HttpError(404,"API route not found")
+
+
+class MainBotAPI(EcosystemAPI):
+    """HTTP API bridge. Main passport, XP, membership and privacy stay in bot_state.json."""
+    def __init__(self, store, bot_token, *, bot_module=None, loop=None):
+        super().__init__(store, bot_token)
+        self.bot_module = bot_module
+        self.loop = loop
+
+    def dispatch(self, method, path, body, uid):
+        if self.loop and self.loop.is_running():
+            import asyncio
+            try:
+                if asyncio.get_running_loop() is self.loop:
+                    return self._dispatch_main(method, path, body, uid)
+            except RuntimeError:
+                pass
+            future = asyncio.run_coroutine_threadsafe(self._dispatch_on_bot_loop(method, path, body, uid), self.loop)
+            return future.result(timeout=20)
+        if self.bot_module is not None:
+            return self._dispatch_main(method, path, body, uid)
+        raise RuntimeError("Mini App must be attached to the main bot process")
+
+    async def _dispatch_on_bot_loop(self, method, path, body, uid):
+        return self._dispatch_main(method, path, body, uid)
+
+    def _identity(self, raw_init_data):
+        # Verification is pure; writes to bot_state and SQLite are serialized on the bot loop.
+        return self.verify_init_data(raw_init_data)
+
+    def _ensure_main_passport(self, identity):
+        if not self.bot_module:
+            return None
+        mod = self.bot_module
+        uid = int(identity["telegram_id"])
+        if uid not in mod.PASSPORTS:
+            from types import SimpleNamespace
+            first = str(identity.get("display_name") or "Житель")
+            user = SimpleNamespace(id=uid, username=identity.get("username", ""), first_name=first,
+                                   last_name="", full_name=first)
+            mod.create_passport_if_not_exists(user)
+        return mod.PASSPORTS.get(uid)
+
+    def _sync_main_passport_to_store(self, uid, passport):
+        """Refresh SQLite's workflow projection from canonical bot_state fields."""
+        now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        active=bool(self.bot_module.is_member_active(int(uid)))
+        profile=passport.get("profile") if isinstance(passport.get("profile"),dict) else {}
+        with self.store._db() as db:
+            db.execute("UPDATE passports SET xp_balance=?,citycode_status=?,citycode_plan=?,member_until=?,public_profile=?,consent_geo_at=?,consent_public_content_at=?,consent_notifications_at=?,profile_json=?,updated_at=? WHERE telegram_id=?",
+                (max(0,int(passport.get("xp") or 0)),"MEMBER" if active else "GUEST",
+                 str(passport.get("member_plan") or "basic") if active else "",
+                 passport.get("member_until") if active else None,int(bool(passport.get("public_profile"))),
+                 passport.get("consent_geo_at"),passport.get("consent_public_content_at"),
+                 passport.get("consent_notifications_at"),json.dumps(profile,ensure_ascii=False,separators=(",",":")),now,int(uid)))
+
+    def _me(self, uid):
+        _, user = self._main_user(uid)
+        return {"ok":True,"user":user}
+
+    def _main_user(self, uid):
+        p = self.bot_module.PASSPORTS.get(int(uid)) if self.bot_module else None
+        if not isinstance(p, dict):
+            raise HttpError(404, "Passport not found")
+        xp = int(p.get("xp") or 0)
+        thresholds = list(getattr(self.bot_module, "XP_LEVELS", ()))
+        previous = 0
+        next_threshold = None
+        for threshold in thresholds:
+            if xp < threshold:
+                next_threshold = threshold
+                break
+            previous = threshold
+        pct = 100 if next_threshold is None else max(0, min(100, int((xp-previous)/(next_threshold-previous)*100)))
+        roles = self.store.user_roles(int(uid))
+        role_names = {r["role"] for r in roles}
+        if self.bot_module.is_admin(int(uid)):
+            role_names.add("admin")
+        order = ("owner", "admin", "verified_creator", "campaign_partner", "organizer", "partner_manager", "venue_manager", "user")
+        role = next((r for r in order if r in role_names), "user")
+        membership = "none"
+        if self.bot_module.is_member_active(int(uid)):
+            membership = str(p.get("member_plan") or "basic").lower()
+        return p, {"telegram_id":int(uid), "display_name":str(p.get("name") or ""),
+            "passport_id":str(p.get("passport_id") or ""), "xp":xp,
+            "level":self.bot_module.calculate_level(xp), "rank":self.bot_module.get_rank(xp),
+            "progress":{"percent":pct}, "membership":membership,
+            "membership_until":p.get("member_until"), "role":role, "roles":roles}
+
+    def _root_events(self, uid):
+        mod = self.bot_module
+        items = mod.events_hub.get_approved_upcoming_events(mod.EVENTS_HUB, mod.TABLE_CACHE.get("События", []))
+        registrations = mod.EVENTS_HUB.setdefault("miniapp_registrations", {})
+        rows = []
+        for event in items:
+            event_id = str(event.get("id") or "")
+            if not event_id: continue
+            per_user = registrations.get(event_id, {})
+            mine = per_user.get(str(uid), {})
+            rows.append({"event_id":event_id,"type":event.get("category") or "event",
+                "title":event.get("title") or "Событие","description":event.get("description") or "",
+                "starts_at":f"{event.get('date','')}T{event.get('time','00:00')}:00",
+                "ends_at":f"{event.get('date','')}T{event.get('time','00:00')}:00",
+                "address":event.get("place") or "Севастополь","capacity":None,
+                "registration_mode":"open","checkin_mode":"none","status":"published",
+                "registered_count":sum(1 for r in per_user.values() if r.get("status")=="registered"),
+                "my_registration":mine.get("status")})
+        return rows
+
+    def _dispatch_main(self, method, path, body, identity_or_uid):
+        identity = identity_or_uid if isinstance(identity_or_uid,dict) else {"telegram_id":int(identity_or_uid),"username":"","display_name":""}
+        uid = int(identity["telegram_id"])
+        p = self._ensure_main_passport(identity)
+        if isinstance(p,dict):
+            identity["username"] = identity.get("username") or p.get("username","")
+            identity["display_name"] = identity.get("display_name") or p.get("name","")
+        self.store.ensure_user(uid, identity.get("username",""), identity.get("display_name",""))
+        if isinstance(p,dict):
+            self._sync_main_passport_to_store(uid,p)
+        if method == "GET" and path == "/api/events":
+            _, stored = super().dispatch(method,path,body,uid)
+            merged = {e["event_id"]:e for e in stored.get("events",[])}
+            for event in self._root_events(uid): merged.setdefault(event["event_id"],event)
+            return 200,{"ok":True,"events":list(merged.values())}
+        if method == "POST" and path == "/api/events/register":
+            event_id=str(body.get("event_id") or "")
+            if any(e["event_id"]==event_id for e in self._root_events(uid)):
+                registrations=self.bot_module.EVENTS_HUB.setdefault("miniapp_registrations",{})
+                per_user=registrations.setdefault(event_id,{})
+                action=str(body.get("action") or "register")
+                if action not in {"register","cancel"}:
+                    raise HttpError(400,"Unknown event registration action")
+                if action=="cancel":
+                    per_user.pop(str(uid),None); status="cancelled"
+                else:
+                    per_user[str(uid)]={"status":"registered","registered_at":datetime.now(timezone.utc).isoformat()}; status="registered"
+                if self.bot_module.save_state() is False:
+                    raise HttpError(503,"Event registration save failed; please retry")
+                return 200,{"ok":True,"status":status}
+        if method == "POST" and path == "/api/checkins" and str(body.get("entity_type"))=="event":
+            event_id=str(body.get("entity_id") or "")
+            with self.store._db() as db:
+                auxiliary_event=db.execute("SELECT status FROM events WHERE event_id=?",(event_id,)).fetchone()
+            if not auxiliary_event or auxiliary_event["status"]!="published":
+                raise HttpError(403,"Attendance for existing bot events is confirmed by the organizer")
+        if path in {"/api/me", "/api/passport", "/api/privacy", "/api/activity", "/api/profile"}:
+            p, user = self._main_user(uid)
+            profile = p.setdefault("profile", {})
+            if method == "GET" and path == "/api/me":
+                return 200, {"ok":True, "user":user}
+            if method == "GET" and path in {"/api/passport", "/api/privacy"}:
+                return 200, {"ok":True,"passport":{"passport_id":p.get("passport_id"),
+                    "display_name":p.get("name",""),"created_at":p.get("created_at"),"xp":user["xp"],
+                    "level":user["level"],"rank":user["rank"],"membership":user["membership"],
+                    "membership_until":p.get("member_until"),"public_profile":bool(p.get("public_profile",False)),
+                    "consent_geo":bool(p.get("consent_geo_at")),
+                    "consent_public_content":bool(p.get("consent_public_content_at")),
+                    "consent_notifications":bool(p.get("consent_notifications_at")),"profile":profile}}
+            if method == "POST" and path == "/api/profile":
+                changes = body.get("profile") if isinstance(body.get("profile"),dict) else {}
+                allowed = {"city","bio","topics"}
+                if set(changes)-allowed: raise HttpError(400,"Unsupported profile fields")
+                clean={}
+                for key,value in changes.items():
+                    if key=="topics":
+                        if not isinstance(value,list): raise HttpError(400,"topics must be a list")
+                        clean[key]=[str(x)[:60] for x in value[:20]]
+                    else: clean[key]=str(value or "")[:(80 if key=="city" else 500)]
+                profile.update(clean)
+                if self.bot_module.save_state() is False:
+                    raise HttpError(503,"Passport save failed; please retry")
+                return 200,{"ok":True,"passport":{"profile":profile}}
+            if method == "POST" and path == "/api/privacy":
+                mapping={"public_profile":"public_profile","consent_geo":"consent_geo_at",
+                         "consent_public_content":"consent_public_content_at","consent_notifications":"consent_notifications_at"}
+                now=datetime.now().isoformat()
+                for key,col in mapping.items():
+                    if key in body:
+                        p[col]=(now if bool(body[key]) else None) if col.endswith("_at") else bool(body[key])
+                if self.bot_module.save_state() is False:
+                    raise HttpError(503,"Privacy setting save failed; please retry")
+                return 200,{"ok":True,"privacy":{k:bool(p.get(col)) for k,col in mapping.items()}}
+            if method == "GET" and path == "/api/activity":
+                xp_rows=[]
+                for row in p.get("xp_log",[])[:100]:
+                    xp_rows.append({"occurred_at":row.get("ts") or row.get("timestamp"),
+                        "event_type":row.get("action","XP"),"amount":int(row.get("amount") or 0),
+                        "entity_type":"","entity_id":""})
+                checks=[{"occurred_at":r.get("ts"),"status":"accepted","entity_type":"route",
+                         "entity_id":str(r.get("point") or ""),"method":"bot"}
+                        for r in p.get("checkins",[])[:100] if isinstance(r,dict)]
+                auxiliary=self.store.user_activity(uid,viewer_id=uid)
+                checks.extend(auxiliary.get("checkins",[]))
+                checks.sort(key=lambda row:str(row.get("occurred_at") or ""),reverse=True)
+                return 200,{"ok":True,"xp":xp_rows,"checkins":checks[:100]}
+        # Auxiliary workflows are served from ecosystem.sqlite3. Never accept XP values
+        # supplied by the client; existing bot XP rules remain the only source of truth.
+        body = dict(body or {})
+        if path == "/api/events/create": body["xp_participant"] = 0; body["xp_referrer"] = 0
+        if path in {"/api/events/publish", "/api/events/geofence"}:
+            body["xp_reward"] = 0; body["xp_participant"] = 0; body["xp_referrer"] = 0
+        if path == "/api/contributions/decision": body["xp_reward"] = 0
+        if path == "/api/campaigns": body["inviter_xp"] = 0; body["invitee_xp"] = 0
+        status, result = super().dispatch(method, path, body, uid)
+        if path == "/api/checkins" and isinstance(result,dict):
+            try:
+                _, user = self._main_user(uid)
+                result["passport"]={"telegram_id":uid,"xp":user["xp"],"rank":user["rank"],"passport_id":user["passport_id"]}
+                result["xp_awarded"]=0
+            except HttpError:
+                pass
+        return status, result
+
+
+class LimitedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, *args, **kwargs):
+        self._request_slots = threading.BoundedSemaphore(16)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(10)
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SevastopolMiniApp/1.0"
+    sys_version = ""
+
+    def _headers(self, content_type="application/json; charset=utf-8"):
+        self.send_header("Content-Type",content_type)
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("Permissions-Policy","camera=(self), microphone=(), geolocation=(self)")
+        self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; base-uri 'self'; form-action 'self'")
+
+    def _json(self,status,payload):
+        data=json.dumps(payload,ensure_ascii=False,separators=(",",":")).encode("utf-8")
+        self.send_response(status);self._headers();self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
+
+    def _identity_and_body(self):
+        init_data=self.headers.get("X-Telegram-Init-Data","")
+        length=int(self.headers.get("Content-Length","0") or 0)
+        if length>MAX_BODY: raise HttpError(413,"Request body too large")
+        raw=self.rfile.read(length) if length else b""
+        body=self.server.api._parse_json(raw)
+        identity=self.server.api._identity(init_data)
+        return identity,body
+
+    def do_GET(self):
+        path=urllib.parse.urlsplit(self.path).path
+        if path=="/api/health":return self._json(200,{"ok":True,"service":"sevastopol-miniapp"})
+        if path.startswith("/api/"):
+            try:
+                identity,body=self._identity_and_body()
+                status,result=self.server.api.dispatch("GET",path,body,identity)
+                return self._json(status,result)
+            except HttpError as exc:return self._json(exc.status,{"ok":False,"error":exc.message,**exc.details})
+            except PermissionError as exc:return self._json(403,{"ok":False,"error":str(exc)})
+            except KeyError as exc:return self._json(404,{"ok":False,"error":str(exc)})
+            except ValueError as exc:return self._json(400,{"ok":False,"error":str(exc)})
+            except (TypeError,OverflowError):return self._json(400,{"ok":False,"error":"Invalid input"})
+            except sqlite3.IntegrityError:return self._json(409,{"ok":False,"error":"Conflict"})
+            except Exception:
+                LOG.exception("Unhandled API error")
+                return self._json(500,{"ok":False,"error":"Internal server error"})
+        return self._static(path)
+
+    def do_POST(self):
+        path=urllib.parse.urlsplit(self.path).path
+        if not path.startswith("/api/"):
+            return self._json(404,{"ok":False,"error":"Not found"})
+        try:
+            identity,body=self._identity_and_body()
+            status,result=self.server.api.dispatch("POST",path,body,identity)
+            return self._json(status,result)
+        except HttpError as exc:return self._json(exc.status,{"ok":False,"error":exc.message,**exc.details})
+        except PermissionError as exc:return self._json(403,{"ok":False,"error":str(exc)})
+        except KeyError as exc:return self._json(404,{"ok":False,"error":str(exc)})
+        except ValueError as exc:return self._json(400,{"ok":False,"error":str(exc)})
+        except (TypeError,OverflowError):return self._json(400,{"ok":False,"error":"Invalid input"})
+        except sqlite3.IntegrityError:return self._json(409,{"ok":False,"error":"Conflict"})
+        except Exception:
+            LOG.exception("Unhandled API error")
+            return self._json(500,{"ok":False,"error":"Internal server error"})
+
+    def _static(self,path):
+        relative="index.html" if path in {"/","/app","/app/"} else path.lstrip("/")
+        if relative.startswith("app/"): relative=relative[4:]
+        requested=(APP_DIR/relative).resolve()
+        if not requested.is_relative_to(APP_DIR.resolve()) or not requested.is_file():
+            return self._json(404,{"ok":False,"error":"Not found"})
+        raw=requested.read_bytes();kind=mimetypes.guess_type(str(requested))[0] or "application/octet-stream"
+        if kind.startswith("text/") or kind in {"application/javascript","application/json"}:kind+="; charset=utf-8"
+        self.send_response(200);self._headers(kind);self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+
+    def log_message(self,fmt,*args):
+        # No URL query, request body, auth header, or user identity in logs.
+        LOG.info("%s %s",self.command,urllib.parse.urlsplit(self.path).path)
+
+
+def create_server(host="127.0.0.1", port=8787, *, bot_module=None, loop=None):
+    if bot_module is None or loop is None:
+        raise RuntimeError("Mini App API must run inside the main bot process to share canonical passport state")
+    if host not in {"127.0.0.1", "::1", "localhost"}:
+        raise RuntimeError("Mini App API must bind to loopback behind an HTTPS reverse proxy")
+    token = os.getenv("TG_TOKEN", "").strip() or os.getenv("BOT_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("TG_TOKEN is required for Mini App initData validation")
+    db_path = _validated_main_db_path(os.getenv("ECOSYSTEM_DB_PATH", "/data/ecosystem.sqlite3"))
+    bootstrap = os.getenv("ECOSYSTEM_BOOTSTRAP_TOKEN", "") or secrets.token_urlsafe(48)
+    store = EcosystemStore(db_path, bootstrap_token=bootstrap)
+    if bot_module is not None:
+        owner_ids = bot_module.all_owner_ids()
+        if owner_ids:
+            try:
+                store.bootstrap_owner(int(owner_ids[0]), bootstrap)
+                LOG.info("Mini App owner role initialized from the configured bot owner")
+            except PermissionError as exc:
+                if "already configured" not in str(exc):
+                    raise
+    api = MainBotAPI(store, token, bot_module=bot_module, loop=loop)
+    server = LimitedThreadingHTTPServer((host, int(port)), Handler)
+    server.daemon_threads = True
+    server.api = api
+    return server

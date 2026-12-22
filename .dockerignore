@@ -2,6 +2,10 @@
 .env.*
 !.env.example
 bot_state.json
+*.sqlite3*
+*.db-wal
+*.db-shm
+backups/
 *.json.tmp
 .git
 .gitignore

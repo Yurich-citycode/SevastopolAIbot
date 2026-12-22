@@ -95,17 +95,33 @@ bash alive-maps-service/tools/map_tunnel.sh
 `ALIVE_MAP_PUBLIC=https://map.ваш-домен.ру`, перезапустить бота, тот же адрес в
 `/setmenubutton`.
 
+## 5.1 City Passport Mini App основного бота
+
+Mini App входит в корневой код бота и обслуживается тем же процессом, который работает с существующим `bot_state.json`. Паспорт, XP, членство и приватность не читаются из отдельной тестовой копии. Дополнительные рабочие процессы экосистемы хранятся в `ecosystem.sqlite3` рядом с файлом состояния.
+
+Для включения задай `MINIAPP_URL=https://passport.<твой-домен>` в действующем `.env` или `/etc/sevastopol-ai-bot.env`. Не публикуй порт 8787 напрямую. HTTPS reverse proxy должен направлять этот hostname на `127.0.0.1:8787`, например Caddy:
+
+```caddy
+passport.example.org {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+`example.org` — пример, замени доменом Вадика. После сохранения конфигурации и выпуска HTTPS-сертификата бот покажет кнопку «🛂 City Passport · Mini App». Если `MINIAPP_URL` пуст, Mini App API не запускается и кнопка не отображается. Для Docker `ECOSYSTEM_DB_PATH` по умолчанию располагается на томе состояния; systemd берёт каталог `STATE_FILE`.
+
+Mini App проверяет Telegram `initData` подпись токеном основного бота; не пересылай токен в чат и не помещай его в URL. Порт API остаётся доступен только на localhost за reverse proxy.
+
 ## 6. Обновление из GitHub одной командой (systemd)
 
-Этот способ предназначен для сервера, установленного через `install.sh` в `/opt/sevastopol-ai-bot`. Он не выполняется автоматически: сначала TEST должен быть принят, а владелец — письменно разрешить production-обновление. Пока PR #36 черновой, **не запускай команду**. Сейчас `main` ещё не содержит bot installer; updater проверен на fail-closed и отказался от этого ref без изменений.
+Этот способ предназначен для сервера, установленного через `install.sh` в `/opt/sevastopol-ai-bot`. Изменения Mini App находятся в корневом коде основного бота и включаются в том же обновлении. В этом PR разрешено подготовить pinned production update; сервер Вадика обновляется вручную, не автоматически.
 
-Используй полный SHA принятого commit (или утверждённый release tag), не подвижную ветку. Сначала dry-run — он скачает updater/source и только покажет план, не меняя сервер:
+Перед применением проверь, что в действующем `.env` или `/etc/sevastopol-ai-bot.env` задан корректный `MINIAPP_URL=https://...` и HTTPS reverse proxy направлен на `127.0.0.1:8787`; без этого Mini App останется выключенным. Используй полный SHA уже отправленного commit, не подвижную ветку. Сначала dry-run — он скачает updater/source и только покажет план, не меняя сервер:
 
 ```bash
 REF='<полный SHA принятого commit>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --ref "$REF" --mode auto
 ```
 
-Только после проверки плана и письменного допуска Вадик запускает **одну команду** применения pinned commit:
+После проверки dry-run плана Вадик запускает **одну команду** применения pinned commit (письменное поручение на подготовку этого обновления дано в текущей задаче):
 
 ```bash
 REF='<тот же полный SHA>'; set -o pipefail; curl -fsSL "https://raw.githubusercontent.com/Yurich-citycode/SevastopolAIbot/$REF/deploy/update_from_github.sh" | sudo bash -s -- --apply --ref "$REF" --mode auto

@@ -3,7 +3,7 @@
 #
 # Dry run (default):
 #   sudo bash deploy/update_from_github.sh --ref <commit-or-tag>
-# Apply only after TEST acceptance and explicit owner approval:
+# Apply only after an owner-approved deployment window:
 #   sudo bash deploy/update_from_github.sh --apply --ref <commit-or-tag>
 #
 # Supports the systemd install.sh layout and a clean Docker/Git checkout.
@@ -102,6 +102,7 @@ case "$MODE" in
     command -v systemctl >/dev/null || die "systemctl not available"
     systemctl cat sevastopol-ai-bot >/dev/null 2>&1 || die "systemd unit sevastopol-ai-bot not found"
     mode_label="systemd service sevastopol-ai-bot"
+    SERVICE_ENV_FILE=/etc/sevastopol-ai-bot.env
     ;;
   docker)
     git -C "$APP_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "Docker mode needs an existing Git checkout"
@@ -115,13 +116,24 @@ case "$MODE" in
     [[ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=normal)" ]] \
       || die "working tree is not clean; commit or back up local code changes first"
     mode_label="Docker Compose bot container in $APP_DIR"
+    SERVICE_ENV_FILE="$APP_DIR/.env"
     ;;
 esac
 
+MINIAPP_EXPECTED=0
+if grep -Eq '^[[:space:]]*MINIAPP_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE"; then
+  MINIAPP_EXPECTED=1
+fi
+
 printf '  Mode:      %s\n  Target:    %s\n' "$MODE" "$mode_label"
+if (( MINIAPP_EXPECTED )); then
+  printf '  Mini App:  HTTPS URL configured; loopback health will be verified after update\n'
+else
+  warn "MINIAPP_URL is not configured as HTTPS; bot update will keep the Mini App button/API disabled"
+fi
 if (( ! APPLY )); then
   warn "DRY RUN ONLY: no backup, checkout, build, or restart performed"
-  printf '  To apply after acceptance: sudo bash deploy/update_from_github.sh --apply --ref %q --mode %q --app-dir %q\n' "$REF" "$MODE" "$APP_DIR"
+  printf '  To apply the pinned update: sudo bash deploy/update_from_github.sh --apply --ref %q --mode %q --app-dir %q\n' "$REF" "$MODE" "$APP_DIR"
   exit 0
 fi
 
@@ -220,6 +232,22 @@ else
     warn "bot container is not running; restoring previous code and state snapshot"
     restore_docker
     die "update rolled back; protected backup: $BACKUP_DIR"
+  fi
+fi
+
+if (( MINIAPP_EXPECTED )); then
+  miniapp_ready=0
+  for attempt in $(seq 1 20); do
+    if curl --fail --silent http://127.0.0.1:8787/api/health | grep -q '"service":"sevastopol-miniapp"'; then
+      miniapp_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$miniapp_ready" != 1 ]]; then
+    warn "Mini App API health check failed; restoring previous application"
+    if [[ "$MODE" == systemd ]]; then restore_systemd; else restore_docker; fi
+    die "update rolled back because configured Mini App API did not start; protected backup: $BACKUP_DIR"
   fi
 fi
 

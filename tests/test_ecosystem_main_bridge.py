@@ -1,0 +1,170 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+import hashlib
+import hmac
+import json
+import threading
+import time
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+from ecosystem_http import Handler, MainBotAPI, create_server
+from ecosystem_store import EcosystemStore
+import sevastopolaibot as main_bot
+
+
+class FakeEvents:
+    @staticmethod
+    def get_approved_upcoming_events(hub, sheet_rows):
+        return [{"id":"ev-main-1","title":"Bot event","date":"2027-01-10","time":"12:00",
+                 "place":"Sevastopol","category":"meetup","status":"posted"}]
+
+
+class FakeBot:
+    def __init__(self):
+        self.PASSPORTS={42:{"passport_id":"CC-000042","name":"Existing User","xp":480,
+            "status":"MEMBER","member_plan":"basic","member_until":"2099-01-01T00:00:00",
+            "profile":{"city":"Севастополь","bio":""},"xp_log":[{"ts":"2026-12-01T10:00:00","action":"OLD_RULE","amount":25}],
+            "checkins":[]}}
+        self.EVENTS_HUB={"items":{}}
+        self.TABLE_CACHE={"События":[]}
+        self.events_hub=FakeEvents()
+        self.saved=0
+    def all_owner_ids(self): return [42]
+    def is_admin(self, uid): return int(uid)==42
+    def is_member_active(self, uid): return True
+    def calculate_level(self, xp): return xp//200
+    def get_rank(self, xp): return "Main rank" if xp>=400 else "Guest"
+    def save_state(self): self.saved+=1
+    def create_passport_if_not_exists(self,user): self.PASSPORTS[user.id]={"passport_id":"CC-new","name":user.full_name,"xp":10}
+
+
+def test_http_server_requires_main_bot_context_and_loopback(tmp_path,monkeypatch):
+    import pytest
+    bot=FakeBot(); loop=SimpleNamespace(is_running=lambda:True)
+    monkeypatch.setenv("TG_TOKEN","123456:token")
+    monkeypatch.setenv("ECOSYSTEM_DB_PATH",str(tmp_path/"ecosystem.sqlite3"))
+    with pytest.raises(RuntimeError,match="inside the main bot"):
+        create_server("127.0.0.1",0)
+    with pytest.raises(RuntimeError,match="loopback"):
+        create_server("0.0.0.0",0,bot_module=bot,loop=loop)
+    server=create_server("127.0.0.1",0,bot_module=bot,loop=loop)
+    try:
+        assert server.server_address[0]=="127.0.0.1"
+        assert server.server_address[1]>0
+    finally:
+        server.server_close()
+
+
+def test_miniapp_passport_reads_and_writes_main_bot_state(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"","Existing User")
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,result=api.dispatch("GET","/api/me",{},42)
+    assert status==200
+    assert result["user"]["xp"]==480
+    assert result["user"]["rank"]=="Main rank"
+    assert result["user"]["membership"]=="basic"
+
+    status,result=api.dispatch("POST","/api/profile",{"profile":{"city":"Балаклава","bio":"Люблю маршруты","topics":["походы"]}},42)
+    assert status==200 and bot.PASSPORTS[42]["profile"]["city"]=="Балаклава"
+    status,result=api.dispatch("POST","/api/privacy",{"public_profile":True,"consent_geo":True},42)
+    assert status==200 and bot.PASSPORTS[42]["public_profile"] is True
+    assert bot.PASSPORTS[42]["consent_geo_at"]
+    assert bot.saved==2
+
+
+def _signed_init_data(uid, token):
+    fields={"auth_date":str(int(time.time())),"query_id":"test-query",
+            "user":json.dumps({"id":uid,"first_name":"Existing User","username":"existing"},separators=(",",":"))}
+    check="\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+    secret=hmac.new(b"WebAppData",token.encode(),hashlib.sha256).digest()
+    fields["hash"]=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
+    return "&".join(f"{k}={urllib.parse.quote(v,safe='')}" for k,v in fields.items())
+
+
+def test_http_miniapp_roundtrip_binds_identity_and_main_state(tmp_path):
+    bot=FakeBot(); token="123456:token"
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"existing","Existing User")
+    loop=__import__("asyncio").new_event_loop()
+    loop_thread=threading.Thread(target=lambda: ( __import__("asyncio").set_event_loop(loop), loop.run_forever()),daemon=True)
+    loop_thread.start()
+    api=MainBotAPI(store,token,bot_module=bot,loop=loop)
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler); server.api=api
+    server_thread=threading.Thread(target=server.serve_forever,daemon=True); server_thread.start()
+    root=f"http://127.0.0.1:{server.server_port}"
+    headers={"X-Telegram-Init-Data":_signed_init_data(42,token)}
+    try:
+        req=urllib.request.Request(root+"/api/me",headers=headers)
+        with urllib.request.urlopen(req,timeout=4) as response:
+            assert json.loads(response.read())["user"]["xp"]==480
+        payload=json.dumps({"profile":{"bio":"Written through HTTP"}}).encode()
+        req=urllib.request.Request(root+"/api/profile",data=payload,headers=headers,method="POST")
+        with urllib.request.urlopen(req,timeout=4) as response:
+            assert json.loads(response.read())["passport"]["profile"]["bio"]=="Written through HTTP"
+        req=urllib.request.Request(root+"/api/passport",headers=headers)
+        with urllib.request.urlopen(req,timeout=4) as response:
+            assert json.loads(response.read())["passport"]["profile"]["bio"]=="Written through HTTP"
+        with urllib.request.urlopen(root+"/",timeout=4) as response:
+            assert b"City Passport" in response.read()
+    finally:
+        server.shutdown();server.server_close();server_thread.join(timeout=3)
+        loop.call_soon_threadsafe(loop.stop);loop_thread.join(timeout=3);loop.close()
+
+
+def test_main_bot_menu_exposes_miniapp_only_for_https_config(monkeypatch):
+    monkeypatch.setattr(main_bot,"MINIAPP_URL","")
+    buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
+    assert not any(button.web_app for button in buttons)
+    monkeypatch.setattr(main_bot,"MINIAPP_URL","https://passport.example.org")
+    buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
+    assert any(button.web_app and button.web_app.url=="https://passport.example.org" for button in buttons)
+
+
+def test_auxiliary_sqlite_backup_uses_online_backup_api(tmp_path):
+    source=EcosystemStore(tmp_path/"ecosystem.sqlite3")
+    source.ensure_user(51,"safe","Backup User")
+    target=source.backup_to(tmp_path/"backups"/"ecosystem.sqlite3")
+    restored=EcosystemStore(target)
+    assert restored.integrity_check()=="ok"
+    assert restored.get_passport(51,viewer_id=51)["display_name"]=="Backup User"
+
+
+def test_aux_event_api_cannot_change_existing_bot_xp_economy(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,created=api.dispatch("POST","/api/events/create",{
+        "type":"meetup","title":"No XP event","starts_at":"2027-01-10T10:00:00Z",
+        "ends_at":"2027-01-10T11:00:00Z","xp_participant":999,"xp_referrer":999},42)
+    assert status==201
+    with store._db() as db:
+        event=db.execute("SELECT xp_participant,xp_referrer FROM events WHERE event_id=?",(created["event_id"],)).fetchone()
+    assert event["xp_participant"]==0 and event["xp_referrer"]==0
+    status,_=api.dispatch("POST","/api/events/publish",{
+        "event_id":created["event_id"],"status":"published","latitude":44.6,
+        "longitude":33.5,"xp_reward":999},42)
+    assert status==200
+    with store._db() as db:
+        geo=db.execute("SELECT xp_reward FROM geo_entities WHERE entity_type='event' AND entity_id=?",(created["event_id"],)).fetchone()
+    assert geo["xp_reward"]==0
+    assert bot.PASSPORTS[42]["xp"]==480
+
+
+def test_main_bot_events_are_readable_and_registration_persists_in_main_state(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,result=api.dispatch("GET","/api/events",{},42)
+    assert status==200 and result["events"][0]["event_id"]=="ev-main-1"
+    status,result=api.dispatch("POST","/api/events/register",{"event_id":"ev-main-1","action":"register"},42)
+    assert status==200 and result["status"]=="registered"
+    assert bot.EVENTS_HUB["miniapp_registrations"]["ev-main-1"]["42"]["status"]=="registered"
+    assert bot.saved==1
