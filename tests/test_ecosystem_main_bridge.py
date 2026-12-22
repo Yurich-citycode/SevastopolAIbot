@@ -112,18 +112,34 @@ def test_http_miniapp_roundtrip_binds_identity_and_main_state(tmp_path):
             assert json.loads(response.read())["passport"]["profile"]["bio"]=="Written through HTTP"
         with urllib.request.urlopen(root+"/",timeout=4) as response:
             assert b"City Passport" in response.read()
+        preflight=urllib.request.Request(root+"/api/me",method="OPTIONS",headers={
+            "Origin":"https://yurich-citycode.github.io",
+            "Access-Control-Request-Method":"GET",
+            "Access-Control-Request-Headers":"x-telegram-init-data",
+        })
+        with urllib.request.urlopen(preflight,timeout=4) as response:
+            assert response.status==204
+            assert response.headers["Access-Control-Allow-Origin"]=="https://yurich-citycode.github.io"
+            assert "X-Telegram-Init-Data" in response.headers["Access-Control-Allow-Headers"]
+        denied=urllib.request.Request(root+"/api/me",method="OPTIONS",headers={"Origin":"https://attacker.example"})
+        with urllib.request.urlopen(denied,timeout=4) as response:
+            assert "Access-Control-Allow-Origin" not in response.headers
     finally:
         server.shutdown();server.server_close();server_thread.join(timeout=3)
         loop.call_soon_threadsafe(loop.stop);loop_thread.join(timeout=3);loop.close()
 
 
-def test_main_bot_menu_exposes_miniapp_only_for_https_config(monkeypatch):
+def test_main_bot_menu_exposes_miniapp_only_when_frontend_and_https_api_configured(monkeypatch):
     monkeypatch.setattr(main_bot,"MINIAPP_URL","")
+    monkeypatch.setattr(main_bot,"MINIAPP_API_URL","")
     buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
     assert not any(button.web_app for button in buttons)
-    monkeypatch.setattr(main_bot,"MINIAPP_URL","https://passport.example.org")
+    monkeypatch.setattr(main_bot,"MINIAPP_URL","https://yurich-citycode.github.io/SevastopolAIbot/")
     buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
-    assert any(button.web_app and button.web_app.url=="https://passport.example.org" for button in buttons)
+    assert not any(button.web_app for button in buttons)
+    monkeypatch.setattr(main_bot,"MINIAPP_API_URL","https://api.example.org")
+    buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
+    assert any(button.web_app and button.web_app.url=="https://yurich-citycode.github.io/SevastopolAIbot/" for button in buttons)
 
 
 def test_auxiliary_sqlite_backup_uses_online_backup_api(tmp_path):

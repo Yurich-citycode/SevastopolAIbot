@@ -1,0 +1,67 @@
+name: Publish City Passport Mini App to GitHub Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out selected revision
+        uses: actions/checkout@v5
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Build static Mini App
+        env:
+          MINIAPP_API_URL: ${{ vars.MINIAPP_API_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp -R miniapp/app/. _site/
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.parse import urlsplit
+
+          value = os.environ.get("MINIAPP_API_URL", "").strip()
+          if value:
+              parsed = urlsplit(value)
+              try:
+                  parsed.port
+              except ValueError as error:
+                  raise SystemExit("Repository variable MINIAPP_API_URL has an invalid port") from error
+              hostname = parsed.hostname or ""
+              valid_host = re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*", hostname)
+              if (parsed.scheme != "https" or not valid_host or parsed.username or parsed.password
+                      or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+                  raise SystemExit("Repository variable MINIAPP_API_URL must be an HTTPS origin only")
+              value = f"https://{parsed.netloc}"
+          with open("_site/api-config.js", "w", encoding="utf-8") as config:
+              config.write("window.ECOSYSTEM_API_URL = " + json.dumps(value) + ";\n")
+          PY
+          touch _site/.nojekyll
+          test -s _site/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

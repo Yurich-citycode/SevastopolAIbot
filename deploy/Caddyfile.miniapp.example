@@ -1,0 +1,7 @@
+# Copy the site block into the existing Caddy config after replacing the hostname.
+# Create a DNS A/AAAA record for this host pointing at the bot server first.
+# Caddy obtains and renews the public TLS certificate automatically when ports
+# 80/443 are reachable. Keep the Mini App listener private on 127.0.0.1:8787.
+api.your-domain.example {
+    reverse_proxy 127.0.0.1:8787
+}

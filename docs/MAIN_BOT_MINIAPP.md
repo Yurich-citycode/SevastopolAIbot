@@ -1,6 +1,6 @@
 # Main bot City Passport Mini App integration
 
-The Mini App is part of the **root server bot** (`sevastopolaibot.py`), not a separately deployed TEST bot. The main bot starts its loopback HTTP listener only when `MINIAPP_URL` is configured as HTTPS.
+The Mini App frontend is served as static content from the existing GitHub Pages URL `https://yurich-citycode.github.io/SevastopolAIbot/`. Its API is part of the **root server bot** (`sevastopolaibot.py`), not a separately deployed TEST bot. GitHub Pages cannot host the API or persist passport/check-in data. When the HTTPS frontend URL is configured, the main bot starts its API privately on loopback; the Telegram button stays hidden until the HTTPS `MINIAPP_API_URL` is configured too.
 
 ## Data ownership
 
@@ -11,15 +11,19 @@ The Mini App is part of the **root server bot** (`sevastopolaibot.py`), not a se
 
 ## Enable behind HTTPS
 
-In the existing protected server environment (`.env` for Docker or `/etc/sevastopol-ai-bot.env` for systemd), set:
+The live API hostname is not recorded in this repository and must be supplied by the server operator; do not substitute a guessed host. In the protected server environment (`.env` for Docker or `/etc/sevastopol-ai-bot.env` for systemd), set:
 
 ```dotenv
-MINIAPP_URL=https://passport.your-domain.example
+MINIAPP_URL=https://yurich-citycode.github.io/SevastopolAIbot/
+MINIAPP_API_URL=https://<operator-configured-api-host>
+MINIAPP_ALLOWED_ORIGINS=https://yurich-citycode.github.io
 MINIAPP_HTTP_HOST=127.0.0.1
 MINIAPP_HTTP_PORT=8787
 ```
 
-Configure Caddy/nginx to proxy that dedicated hostname to `127.0.0.1:8787`; do not open 8787 to the Internet. Restart/rebuild through the normal deployment process. The bot menu adds a Telegram Web App button only when `MINIAPP_URL` is a valid HTTPS URL.
+Replace the placeholder with a real HTTPS origin under a hostname controlled by the operator. If the bot server has no domain yet, either use a subdomain of a domain already owned or register one and point its DNS A/AAAA record to the server; the Pages hostname cannot be reused as an API hostname. `deploy/Caddyfile.miniapp.example` is a ready Caddy site-block template: replace the sample host, make ports 80/443 reachable, and Caddy will manage TLS. Configure Caddy/nginx or the existing edge proxy to route that API hostname to `127.0.0.1:8787`; do not open 8787 to the Internet. The proxy must preserve `Origin` and forward `OPTIONS`, `GET`, and `POST`. The API's CORS allowlist is exact-origin (no wildcard); `MINIAPP_ALLOWED_ORIGINS` defaults to the Pages origin above. Set the GitHub repository Actions variable `MINIAPP_API_URL` to the same HTTPS origin.
+
+The workflow `.github/workflows/publish-miniapp-pages.yml` packages the current `miniapp/app/` and injects that variable into `api-config.js`. Before running it, the repository's Pages build source must be changed in Settings → Pages from `pages-preview:/docs` to **GitHub Actions**. This workflow is manual (`workflow_dispatch`) so it will not publish an unreviewed branch automatically. It preserves the established Pages URL. Until the real API origin is configured and published, the static app deliberately reports that its backend is unconfigured and does not claim to save data.
 
 Telegram `initData` is HMAC-validated using the configured main bot token, rejects duplicate fields and stale signatures, and binds API identity to the signed Telegram user. The HTTP listener is only started by the main bot process; standalone mode is refused. Writes from HTTP requests are scheduled onto the bot loop to avoid concurrent JSON-state mutation. The state writer reports failure to the API rather than claiming a failed save succeeded.
 

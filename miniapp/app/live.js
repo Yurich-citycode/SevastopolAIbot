@@ -4,12 +4,24 @@
   const app = document.getElementById('app');
   const tg = window.Telegram && window.Telegram.WebApp;
   const initData = tg ? tg.initData : '';
+  const configuredApi = String(window.ECOSYSTEM_API_URL || '').trim();
+  let apiBase = '';
+  try {
+    if (configuredApi) {
+      const parsed = new URL(configuredApi);
+      if (parsed.protocol !== 'https:' || parsed.pathname !== '/' || parsed.search || parsed.hash) throw new Error('API URL must be an HTTPS origin');
+      apiBase = parsed.origin;
+    } else if (!location.hostname.endsWith('github.io')) {
+      apiBase = location.origin;
+    }
+  } catch (_) { apiBase = ''; }
   const state = {page:'passport',me:null,passport:null,activity:null,events:[],contributions:[],application:null,extra:{},issuedQr:null,error:''};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date = v => v ? new Date(v).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}) : '—';
   const api = async (path, body) => {
     if (!initData) throw new Error('Откройте паспорт через кнопку Telegram Mini App: данные пользователя не подтверждены.');
-    const response = await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+    if (!apiBase) throw new Error('API Mini App не настроен. Нужен HTTPS API origin Вадика в GitHub Pages → Actions variables.');
+    const response = await fetch(new URL(path,apiBase).toString(),{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},body:body?JSON.stringify(body):undefined,cache:'no-store'});
     const result=await response.json().catch(()=>({ok:false,error:'Ответ сервера не разобран'}));
     if (!response.ok || result.ok===false) throw new Error(result.error || `Ошибка ${response.status}`);
     return result;

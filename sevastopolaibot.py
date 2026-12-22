@@ -138,13 +138,26 @@ if not NEWS_CHANNEL_URL.startswith(("http://", "https://")):
 SUGGEST_FORM_URL = env_str("SUGGEST_FORM_URL", DEFAULT_SUGGEST_FORM_URL)
 REFRESH_SECONDS = env_int("REFRESH_SECONDS", 600)
 STATE_FILE = env_str("STATE_FILE", "bot_state.json")
-MINIAPP_URL = env_str("MINIAPP_URL", "").strip()
+MINIAPP_URL = env_str("MINIAPP_URL", "https://yurich-citycode.github.io/SevastopolAIbot/").strip()
+MINIAPP_API_URL = env_str("MINIAPP_API_URL", "").strip().rstrip("/")
 MINIAPP_HTTP_HOST = env_str("MINIAPP_HTTP_HOST", "127.0.0.1")
 MINIAPP_HTTP_PORT = env_int("MINIAPP_HTTP_PORT", 8787) or 8787
 ECOSYSTEM_DB_PATH = env_str("ECOSYSTEM_DB_PATH", str(Path(STATE_FILE).expanduser().resolve().parent / "ecosystem.sqlite3"))
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     logger.warning("MINIAPP_URL must be HTTPS; the Mini App button is disabled")
     MINIAPP_URL = ""
+if MINIAPP_API_URL:
+    try:
+        _api_url = urllib.parse.urlsplit(MINIAPP_API_URL)
+        _api_url.port  # raises ValueError for malformed ports
+        _valid_api_origin = (_api_url.scheme == "https" and bool(_api_url.hostname)
+                             and not _api_url.username and not _api_url.password
+                             and _api_url.path in {"", "/"} and not _api_url.query and not _api_url.fragment)
+    except ValueError:
+        _valid_api_origin = False
+    if not _valid_api_origin:
+        logger.warning("MINIAPP_API_URL must be an HTTPS origin without path/query; the Mini App button is disabled")
+        MINIAPP_API_URL = ""
 
 # ────────────────────── кэш ──────────────────────
 
@@ -1577,7 +1590,7 @@ async def flood_middleware(handler, event, data):
 alive_map.register(dp, get_places=get_places_from_sheet, pick=pick)
 
 passport_reply_button = (KeyboardButton(text="🛂 City Passport", web_app=WebAppInfo(url=MINIAPP_URL))
-                         if MINIAPP_URL else KeyboardButton(text="🛂 City Passport"))
+                         if MINIAPP_URL and MINIAPP_API_URL else KeyboardButton(text="🛂 City Passport"))
 main_reply_keyboard = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="🏠 Главное меню"), KeyboardButton(text="💬 Связь")],
@@ -1985,7 +1998,7 @@ def get_main_inline_kb():
         [InlineKeyboardButton(text="📅 События", callback_data="events_menu"), InlineKeyboardButton(text="🗺 Маршруты", callback_data="routes_menu")],
         [InlineKeyboardButton(text="🗺 Живая карта", callback_data="alive:panel")],
     ]
-    if MINIAPP_URL:
+    if MINIAPP_URL and MINIAPP_API_URL:
         rows.append([InlineKeyboardButton(text="🛂 City Passport · Mini App", web_app=WebAppInfo(url=MINIAPP_URL))])
     rows.extend([
         [InlineKeyboardButton(text="📰 Новости города", url=NEWS_CHANNEL_URL)],

@@ -127,9 +127,9 @@ fi
 
 printf '  Mode:      %s\n  Target:    %s\n' "$MODE" "$mode_label"
 if (( MINIAPP_EXPECTED )); then
-  printf '  Mini App:  HTTPS URL configured; loopback health will be verified after update\n'
+  printf '  Mini App:  HTTPS frontend configured; loopback API health will be verified (button needs MINIAPP_API_URL)\n'
 else
-  warn "MINIAPP_URL is not configured as HTTPS; bot update will keep the Mini App button/API disabled"
+  warn "MINIAPP_URL is not HTTPS; loopback Mini App API health will not be checked"
 fi
 if (( ! APPLY )); then
   warn "DRY RUN ONLY: no backup, checkout, build, or restart performed"

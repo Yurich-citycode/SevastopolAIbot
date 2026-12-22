@@ -546,6 +546,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _headers(self, content_type="application/json; charset=utf-8"):
         self.send_header("Content-Type",content_type)
+        origin=self.headers.get("Origin","")
+        allowed={item.strip() for item in os.getenv("MINIAPP_ALLOWED_ORIGINS","https://yurich-citycode.github.io").split(",") if item.strip()}
+        if origin and origin in allowed:
+            self.send_header("Access-Control-Allow-Origin",origin)
+            self.send_header("Access-Control-Allow-Methods","GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers","Content-Type, X-Telegram-Init-Data")
+            self.send_header("Access-Control-Max-Age","600")
+            self.send_header("Vary","Origin")
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
@@ -564,6 +572,12 @@ class Handler(BaseHTTPRequestHandler):
         body=self.server.api._parse_json(raw)
         identity=self.server.api._identity(init_data)
         return identity,body
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._headers("text/plain; charset=utf-8")
+        self.send_header("Content-Length","0")
+        self.end_headers()
 
     def do_GET(self):
         path=urllib.parse.urlsplit(self.path).path
