@@ -11,8 +11,8 @@ There should not be a third bot implementation. `testwidgetsbot/` is an older ex
 
 ## Current GitHub snapshot
 
-- Default `main` currently contains the public website shell (`README.md`, `suggest.html`, `alive-maps.html`, route specification and `.nojekyll`), **not the bot source**. It has no merge base with the current bot branch.
-- Current working/release-candidate branch is `arena/34896a7b-sevastopolaibot`, now at `7089cd1`; it contains both root bot and `citycode_clone/`. Test changes are pushed here, not merged to `main`.
+- Default `main` currently contains the public website shell (`README.md`, `suggest.html`, `alive-maps.html`, route specification and `.nojekyll`), **not the bot source**.
+- Working/release-candidate branch is `arena/34896a7b-sevastopolaibot`, currently at `c32e5e3`; it contains both root bot and `citycode_clone/` and merges the `main` website baseline without deleting its pages. Draft PR **#36** proposes this unified tree; it is not merged.
 - `pages-preview` is the live GitHub Pages source (`/docs`). Do not delete or rename it until the site has been moved and verified.
 - `Sergeich` has six unique commits beyond the shared bot base. Its admin people/search/export work is represented in the current clone; its event-parser removals are **not** copied because the Master Spec requires event workflows/moderation and removal would reduce coverage. Keep this branch until all unique release changes are compared and either integrated or explicitly archived.
 - `testroutes09.12` has eight unique commits and an older route sandbox plus checksummed code archive. Do not delete it before confirming which route implementation/history is retained.
