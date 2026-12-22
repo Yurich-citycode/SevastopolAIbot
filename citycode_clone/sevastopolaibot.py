@@ -42,6 +42,7 @@ import city_intel
 import db_health
 import events_hub
 import route_core
+import passport_rules as passport_rules
 import citycode_core as cc
 import citycode_ui as ccui
 
@@ -1139,32 +1140,11 @@ def log_action(user_id, username, action):
 PASSPORTS: dict[int, dict] = {}
 REFERRALS: dict[int, dict] = {}
 
-XP_LEVELS = (100, 300, 800, 2000, 4000, 7000)
-
-XP_RANKS = (
-    (100, "Гость города"),
-    (300, "Житель"),
-    (800, "Исследователь"),
-    (2000, "Проводник"),
-    (4000, "Амбассадор"),
-    (7000, "Легенда города"),
-)
-
-
-def calculate_level(xp: int) -> int:
-    """Числовой уровень 0..6, выровнен с сеткой рангов (а не формула √)."""
-    level = 0
-    for threshold in XP_LEVELS:
-        if xp >= threshold:
-            level += 1
-    return level
-
-
-def get_rank(xp: int) -> str:
-    for threshold, rank in XP_RANKS:
-        if xp < threshold:
-            return rank
-    return "City Code"
+# Shared with the TEST Mini App API to avoid a second copy of rank economics.
+XP_LEVELS = passport_rules.XP_LEVELS
+XP_RANKS = passport_rules.XP_RANKS
+calculate_level = passport_rules.calculate_level
+get_rank = passport_rules.get_rank
 
 
 def get_progress_bar(xp: int) -> str:

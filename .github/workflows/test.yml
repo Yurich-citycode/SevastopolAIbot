@@ -26,11 +26,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r citycode_clone/requirements.txt pandas openpyxl pillow
+          python -m pip install -r citycode_clone/requirements.txt pandas openpyxl pillow pytest qrcode==8.2
       - name: Compile bot and migration rehearsal
-        run: python -m py_compile citycode_clone/sevastopolaibot.py citycode_clone/storage_migration.py
+        run: python -m py_compile citycode_clone/sevastopolaibot.py citycode_clone/storage_migration.py citycode_clone/ecosystem_store.py citycode_clone/ecosystem_http.py citycode_clone/passport_rules.py
       - name: Test server updater safety and argument parsing
-        run: bash deploy/tests/test_update_script.sh
+        run: |
+          bash deploy/tests/test_update_script.sh
+          bash -n citycode_clone/update_ecosystem_test.sh
       - name: Run isolated legacy scenarios
         working-directory: citycode_clone
         run: |
@@ -40,5 +42,7 @@ jobs:
           python tests/test_routes_core.py
           python tests/test_carousels.py
           python tests/test_ui_cards.py
+      - name: Test ecosystem TEST service contracts
+        run: python -m pytest -q citycode_clone/tests/test_ecosystem_store.py citycode_clone/tests/test_ecosystem_http.py
       - name: Test SQLite migration rehearsal and TEST isolation
         run: python -m unittest citycode_clone.tests.test_storage_migration citycode_clone.tests.test_test_isolation -v

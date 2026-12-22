@@ -4,3 +4,4 @@ openpyxl>=3.1
 requests>=2.31
 python-dotenv>=1.0
 Pillow>=9.0
+qrcode==8.2
