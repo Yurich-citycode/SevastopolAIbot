@@ -888,6 +888,13 @@ class EcosystemStore:
             if not registration or registration["status"]!="registered":
                 db.rollback(); return False
             now_id=_id("attend")
+            db.execute("INSERT INTO checkins VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (now_id,int(telegram_id),"event",event_id,"organizer_confirm",
+                 None,None,None,None,int(actor_id),"accepted","organizer_confirmed",now,
+                 f"manual-event:{event_id}:{int(telegram_id)}",str(actor_id)))
+            self._analytics(db,int(telegram_id),"GEO_CHECKIN_SUCCESS","event",event_id,
+                result="accepted",method="organizer_confirm",
+                metadata={"actor_id":int(actor_id),"reason":reason[:300]})
             db.execute(
                 "UPDATE event_registrations SET status='attended',updated_at=?,checkin_id=? "
                 "WHERE event_id=? AND telegram_id=? AND status='registered'",
