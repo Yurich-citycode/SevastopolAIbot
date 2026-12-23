@@ -133,11 +133,15 @@ esac
 if [[ "$MODE" == systemd ]]; then
   for data_key in STATE_FILE ROUTE_DB_FILE ECOSYSTEM_DB_PATH BACKUP_DIR; do
     data_value="$(sed -n "s/^${data_key}=//p" "$SERVICE_ENV_FILE" | head -n 1 | tr -d "\r")"
+    if [[ -z "$data_value" && ( "$data_key" == STATE_FILE || "$data_key" == BACKUP_DIR ) ]]; then
+      die "$data_key is not configured; refusing to guess the live data path"
+    fi
     case "$data_value" in
       ""|/var/lib/sevastopol-ai-bot/*) ;;
       *) die "$data_key points outside /var/lib/sevastopol-ai-bot; refusing an incomplete backup" ;;
     esac
   done
+fi
 fi
 MINIAPP_HTTP_PORT="$(grep -m1 "^MINIAPP_HTTP_PORT=" "$SERVICE_ENV_FILE" | cut -d= -f2- | tr -d \"\r\" || true)"
 MINIAPP_HTTP_PORT="${MINIAPP_HTTP_PORT:-8787}"
