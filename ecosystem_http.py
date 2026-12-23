@@ -706,8 +706,10 @@ class MainBotAPI(EcosystemAPI):
                 privilege_id,branch_id,member_id,method="employee_confirm",
                 idempotency_key=idempotency_key,actor_id=uid
             )
-            if result.get("ok"):
-                self._member_pass_tokens.pop(pass_data["nonce"],None)
+            if not result.get("ok"):
+                reason=str(result.get("reason") or "redemption_not_accepted")
+                return 409,{"ok":False,"error":f"Privilege redemption rejected: {reason}","reason":reason}
+            self._member_pass_tokens.pop(pass_data["nonce"],None)
             return 200,{"ok":True,**result}
         if method == "GET" and path == "/api/checkin-targets":
             return 200,{"ok":True,"targets":self._source_checkin_targets()}
