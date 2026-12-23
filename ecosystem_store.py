@@ -829,6 +829,16 @@ class EcosystemStore:
             if status=="published" and not self._has_permission(db,int(actor_id),"publish","venue",venue_id): db.rollback(); raise PermissionError("venue publish permission required")
             values=(venue_id,brand_id,int(owner_id),title,int(verified),status,now,now)
             db.execute("INSERT INTO venues VALUES (?,?,?,?,?,?,?,?)",values)
+            # A user who submits a venue draft receives management rights only
+            # over that newly-created venue. Publishing/verification remains a
+            # separate permission and is deliberately not included.
+            grant_id=self.grant_role_in_transaction(
+                db,int(owner_id),"venue_manager",int(actor_id),
+                ["view","create","edit","manage_privileges","manage_qr"],
+                "venue",venue_id,None,"owner workspace for submitted venue"
+            )
+            self._audit(db,actor_id,"role.grant","role",grant_id,{},
+                        {"subject_id":owner_id,"role":"venue_manager","scope_type":"venue","scope_id":venue_id})
             self._audit(db,actor_id,"venue.create","venue",venue_id,{},
                         {"brand_id":brand_id,"owner_id":owner_id,"title":title,"verified":bool(verified),"status":status})
             db.commit()
@@ -959,7 +969,13 @@ class EcosystemStore:
             result=[]
             for scope in scopes:
                 if scope["scope_type"]=="venue":
-                    result.extend([dict(r) for r in db.execute("SELECT venue_id,title,status,verified FROM venues WHERE venue_id=?",(scope["scope_id"],))])
+                    for row in db.execute("SELECT venue_id,title,status,verified FROM venues WHERE venue_id=?",(scope["scope_id"],)):
+                        venue=dict(row)
+                        venue["branches"]=[dict(branch) for branch in db.execute(
+                            "SELECT branch_id,title,address,latitude,longitude,status FROM venue_branches WHERE venue_id=? ORDER BY title",
+                            (scope["scope_id"],)
+                        )]
+                        result.append(venue)
                 elif scope["scope_type"]=="event":
                     result.extend([dict(r) for r in db.execute("SELECT event_id,title,status,starts_at,ends_at,latitude,longitude,checkin_mode FROM events WHERE event_id=?",(scope["scope_id"],))])
             if self._has_role(db,int(viewer_id),{"owner","admin"}):
