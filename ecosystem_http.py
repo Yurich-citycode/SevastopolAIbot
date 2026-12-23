@@ -197,6 +197,8 @@ class EcosystemAPI:
             return 200,{"ok":True,"workspace":self.store.workspace_summary(uid)}
         if method == "GET" and path == "/api/admin/summary":
             return 200,{"ok":True,"summary":self.store.admin_summary(uid)}
+        if method == "GET" and path == "/api/admin/roles":
+            return 200,{"ok":True,"roles":self.store.managed_roles(uid)}
         if method == "GET" and path == "/api/admin/venues/queue":
             return 200,{"ok":True,**self.store.venue_review_queue(uid)}
         if method == "GET" and path == "/api/roles":
