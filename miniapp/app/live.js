@@ -15,7 +15,7 @@
       apiBase = location.origin;
     }
   } catch (_) { apiBase = ''; }
-  const state = {page:'passport',me:null,passport:null,activity:null,events:[],routes:[],checkinTargets:[],contributions:[],application:null,extra:{},issuedQr:null,routeQr:null,createdCampaign:null,memberPass:null,scannedMemberPass:null,error:''};
+  const state = {page:'passport',me:null,passport:null,activity:null,events:[],routes:[],checkinTargets:[],contributions:[],application:null,extra:{},issuedQr:null,routeQr:null,createdCampaign:null,memberPass:null,scannedMemberPass:null,dataExport:null,eraseResult:null,error:''};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date = v => v ? new Date(v).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}) : '—';
   const api = async (path, body) => {
@@ -75,7 +75,14 @@
   function settingsView(){
     const p=state.passport;if(!p)return empty('Загружаю настройки…');
     const toggle=(key,label,desc)=>`<label class="privacy-row"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" data-privacy="${key}" ${p[key]?'checked':''}></label>`;
-    return `${header('Приватность','НАСТРОЙКИ · ТВОЙ ВЫБОР')}<section class="live-panel"><h2>Согласия</h2>${toggle('public_profile','Публичный профиль','Показывать ограниченную карточку. Telegram ID и XP скрыты.')}${toggle('consent_geo','Геолокация','Разрешить GPS-проверку рядом с опубликованной точкой.')}${toggle('consent_public_content','Публичные материалы','Разрешить публикацию только после модерации.')}${toggle('consent_notifications','Уведомления','Разрешить сервисные уведомления.')}</section><section class="live-panel"><h2>Заявка автора</h2>${state.application?`<div class="live-chip">Статус: ${esc(state.application.status)}</div>`:`<label>Имя проекта<input id="creator-brand" maxlength="120"></label><label>Город<input id="creator-city" maxlength="80" value="Севастополь"></label><label>Ссылки (каждая с новой строки)<textarea id="creator-links" maxlength="1000"></textarea></label><label>Темы через запятую<input id="creator-topics" maxlength="300"></label><label>Контакт для связи<input id="creator-contact" maxlength="120"></label><label class="live-check"><input id="creator-consent" type="checkbox"> Согласен(на) на обработку данных заявки для рассмотрения</label><button class="live-button" data-action="creator-apply">Отправить заявку</button>`}</section>`;
+    return `${header('Приватность','НАСТРОЙКИ · ТВОЙ ВЫБОР')}
+      ${state.eraseResult?`<section class="live-panel"><h2>Запрос обработан</h2><p>${esc(state.eraseResult.message||'Запрос на удаление данных выполнен.')}</p><small class="live-muted">Статус: ${esc(state.eraseResult.status||'processed')}. Обновите приложение только при повторном входе в бот.</small></section>`:''}
+      <section class="live-panel"><h2>Согласия</h2>${toggle('public_profile','Публичный профиль','Показывать ограниченную карточку. Telegram ID и XP скрыты.')}${toggle('consent_geo','Геолокация','Разрешить GPS-проверку рядом с опубликованной точкой.')}${toggle('consent_public_content','Публичные материалы','Разрешить публикацию только после модерации.')}${toggle('consent_notifications','Уведомления','Разрешить сервисные уведомления.')}</section>
+      <section class="live-panel"><h2>Мои данные</h2><p class="live-muted">Выгрузка включает паспорт, историю XP, отметки, заявки, роли, рефералы и историю участия. Координаты будут включены в личную выгрузку только для собственных GPS-отметок.</p><button class="live-button secondary" data-action="export-data">Подготовить личную выгрузку</button>
+        ${state.dataExport?`<label>Личная выгрузка JSON<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать JSON</button>`:''}
+      </section>
+      ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует бухгалтерский учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
+      <section class="live-panel"><h2>Заявка автора</h2>${state.application?`<div class="live-chip">Статус: ${esc(state.application.status)}</div>`:`<label>Имя проекта<input id="creator-brand" maxlength="120"></label><label>Город<input id="creator-city" maxlength="80" value="Севастополь"></label><label>Ссылки (каждая с новой строки)<textarea id="creator-links" maxlength="1000"></textarea></label><label>Темы через запятую<input id="creator-topics" maxlength="300"></label><label>Контакт для связи<input id="creator-contact" maxlength="120"></label><label class="live-check"><input id="creator-consent" type="checkbox"> Согласен(на) на обработку данных заявки для рассмотрения</label><button class="live-button" data-action="creator-apply">Отправить заявку</button>`}</section>`;
   }
   function moreView(){
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
@@ -217,6 +224,33 @@
   const send=async(action,element)=>{
     try{
       if(action==='retry'){await refresh();return;}
+      if(action==='export-data'){
+        const result=await api('/api/me/export');
+        state.dataExport=result.data;
+        toast('Личная выгрузка подготовлена');
+        render();return;
+      }
+      if(action==='copy-export'){
+        if(!state.dataExport)throw new Error('Сначала подготовь личную выгрузку.');
+        const value=JSON.stringify(state.dataExport,null,2);
+        if(navigator.clipboard&&navigator.clipboard.writeText){
+          await navigator.clipboard.writeText(value);toast('JSON скопирован');
+        }else{
+          const field=document.getElementById('personal-export');field.focus();field.select();
+          toast('Выдели и скопируй JSON вручную');
+        }
+        return;
+      }
+      if(action==='forget-self'){
+        const confirmation=document.getElementById('forget-confirm')?.value||'';
+        if(confirmation!=='DELETE')throw new Error('Введи DELETE для подтверждения удаления.');
+        if(!window.confirm('Подтвердить удаление персональных данных? Действие нельзя отменить.'))return;
+        const result=await api('/api/me/forget',{confirm:'DELETE'});
+        state.eraseResult=result;
+        state.dataExport=null;state.memberPass=null;state.scannedMemberPass=null;
+        state.passport=null;state.activity=null;state.events=[];state.routes=[];state.checkinTargets=[];state.contributions=[];
+        toast('Запрос на удаление обработан');render();return;
+      }
       if(action==='show-member-pass'){
         state.memberPass=await api('/api/passport/qr');
         toast('Временный QR-пропуск готов');render();return;
