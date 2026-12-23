@@ -4390,6 +4390,10 @@ def parse_start_payload(text: str | None) -> tuple[int | None, str | None]:
             return int(payload[4:]), None
         except ValueError:
             return None, None
+    # Новый campaign deep-link. В отличие от legacy ref_/CC-, он не начисляет
+    # XP за один /start: атрибуция хранится отдельно и ждёт проверенного действия.
+    if payload.startswith("camp_") and SOURCE_RE.match(payload[5:]):
+        return None, payload
     if payload.startswith("src_") and SOURCE_RE.match(payload[4:]):
         return None, payload[4:]
     return None, None
@@ -4404,6 +4408,20 @@ async def cmd_start(message: types.Message, state: FSMContext | None = None):
         source = source or "ref"
     create_passport_if_not_exists(message.from_user)
     passport = PASSPORTS[message.from_user.id]
+    if source and source.startswith("camp_") and MINIAPP_STORE is not None:
+        try:
+            MINIAPP_STORE.ensure_user(
+                message.from_user.id,
+                message.from_user.username or "",
+                message.from_user.full_name or "",
+            )
+            attributed = MINIAPP_STORE.attribute_referral_by_code(
+                message.from_user.id, source[5:], actor_id=message.from_user.id
+            )
+            if attributed:
+                logger.info("Qualified-campaign referral attributed for Telegram user %s", message.from_user.id)
+        except Exception:
+            logger.exception("Could not attribute qualified referral campaign")
     if source and not passport.get("source"):
         passport["source"] = source
         save_state()
