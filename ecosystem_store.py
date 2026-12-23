@@ -687,12 +687,20 @@ class EcosystemStore:
         values={"event_id":event_id,"type":type,"title":title,"starts_at":starts_at,"ends_at":ends_at,"organizer_id":int(organizer_id),"capacity":capacity,"status":status,"payload_json":fields.pop("payload_json"),"created_at":now,"updated_at":now}|defaults|fields
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not (self._has_role(db,int(organizer_id),{"organizer"},"event",event_id) or self._has_permission(db,int(organizer_id),"manage_roles")):
-                db.rollback(); raise PermissionError("organizer role required")
+            global_organizer=self._has_role(db,int(organizer_id),{"organizer"},"global","")
+            scoped_organizer=self._has_role(db,int(organizer_id),{"organizer"},"event",event_id)
+            if not (global_organizer or scoped_organizer or self._has_permission(db,int(organizer_id),"manage_roles")):
+                db.rollback(); raise PermissionError("global or event-scoped organizer role required")
             if status=="published" and not self._has_permission(db,int(organizer_id),"publish","event",event_id):
                 db.rollback(); raise PermissionError("publish permission required")
             db.execute(f"INSERT INTO events({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",tuple(values[c] for c in columns))
             db.execute("INSERT INTO catalog_entities VALUES ('event',?,?,?, ?,?,?)",(event_id,status,title,_json({"type":type}),now,now))
+            if not self._has_permission(db,int(organizer_id),"manage_roles"):
+                self.grant_role_in_transaction(
+                    db,int(organizer_id),"organizer",int(organizer_id),
+                    ["view","edit","publish","manage_registrations","manage_qr","manual_checkin"],
+                    "event",event_id,None,"owner of created event"
+                )
             self._audit(db,organizer_id,"event.create","event",event_id,{},values)
             db.commit()
         return event_id
