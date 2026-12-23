@@ -150,7 +150,14 @@
           <label>Филиалы (ID через запятую, необязательно)<input id="new-perk-branches" maxlength="1000"></label>
           <label>Лимит применений (необязательно)<input id="new-perk-max" type="number" min="1"></label>
           <button class="live-button" data-action="create-privilege">Сохранить привилегию</button>
-          <p class="live-muted">Привилегия хранится отдельно от XP. Её активация сотрудником будет доступна после включения защищённого redemption-flow.</p>
+          <p class="live-muted">Привилегия хранится отдельно от XP. Публично она появится после проверки заведения и филиала.</p>
+        </section>
+        <section class="live-panel"><h2>Подтвердить привилегию</h2>
+          <label>Условие<select id="redeem-privilege-id">${(d.perks||[]).map(p=>`<option value="${esc(p.privilege_id)}">${esc(p.partner_title)} · ${esc(p.title)} · ${esc(p.benefit_value)}</option>`).join('')}</select></label>
+          <label>Филиал<select id="redeem-branch-id">${venues.flatMap(v=>(v.branches||[]).map(b=>({venue:v,branch:b}))).map(x=>`<option value="${esc(x.branch.branch_id)}">${esc(x.venue.title)} · ${esc(x.branch.title)}</option>`).join('')}</select></label>
+          <button class="live-button secondary" data-action="scan-member-pass" ${(d.perks||[]).length?'':'disabled'}>Сканировать QR-пропуск участника</button>
+          <p class="live-muted">${state.scannedMemberPass?'QR-пропуск считан. Он одноразовый и действует ограниченное время.':'Сотрудник сканирует QR с экрана паспорта участника.'}</p>
+          <button class="live-button" data-action="redeem-privilege" ${state.scannedMemberPass&&(d.perks||[]).length?'':'disabled'}>Подтвердить применение</button>
         </section>`:''}
         ${canOrganize?`<section class="live-panel"><h2>Мои события</h2>
           ${events.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id)} · ${esc(x.status)}</small></div>
