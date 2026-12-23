@@ -18,6 +18,8 @@ MODE="auto"
 APP_DIR="/opt/sevastopol-ai-bot"
 BACKUP_ROOT="/var/backups/sevastopol-ai-bot"
 APPLY=0
+SERVICE_STOPPED=0
+CONTAINER_STOPPED=0
 
 bold=$'\033[1m'; green=$'\033[32m'; yellow=$'\033[33m'; red=$'\033[31m'; reset=$'\033[0m'
 info() { printf '\n%s▸%s %s\n' "$bold" "$reset" "$*"; }
@@ -53,7 +55,15 @@ for command_name in git curl tar; do command -v "$command_name" >/dev/null || di
 
 TMP_DIR="$(mktemp -d -t sevastopol-update.XXXXXX)"
 chmod 700 "$TMP_DIR"
-cleanup() { rm -rf "$TMP_DIR"; }
+cleanup() {
+  if (( SERVICE_STOPPED )); then
+    systemctl start sevastopol-ai-bot >/dev/null 2>&1 || true
+  fi
+  if (( CONTAINER_STOPPED )); then
+    (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml up -d bot) >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_DIR"
+}
 trap cleanup EXIT
 
 resolve_ref() {
@@ -170,6 +180,7 @@ restore_systemd() {
     "$APP_DIR/.venv/bin/pip" install -q -r "$BACKUP_DIR/pip-freeze.txt" || warn "package rollback was incomplete"
   fi
   systemctl restart sevastopol-ai-bot || true
+  SERVICE_STOPPED=0
 }
 
 restore_docker() {
@@ -184,6 +195,7 @@ restore_docker() {
   fi
   (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml build bot \
     && docker compose -f deploy/docker-compose.server.yml up -d bot) || true
+  CONTAINER_STOPPED=0
 }
 
 if [[ "$MODE" == systemd ]]; then
@@ -195,6 +207,7 @@ if [[ "$MODE" == systemd ]]; then
     chmod 600 "$BACKUP_DIR/pip-freeze.txt"
   fi
   systemctl stop sevastopol-ai-bot || die "could not stop bot for a consistent data backup"
+  SERVICE_STOPPED=1
   if [[ -d /var/lib/sevastopol-ai-bot ]]; then
     touch "$BACKUP_DIR/data.present"
     if ! tar -czf "$BACKUP_DIR/data.tar.gz" -C /var/lib/sevastopol-ai-bot .; then
@@ -214,15 +227,22 @@ if [[ "$MODE" == systemd ]]; then
     restore_systemd
     die "update rolled back; protected backup: $BACKUP_DIR"
   fi
-
+  SERVICE_STOPPED=0
 else
   OLD_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
   printf '%s\n' "$OLD_COMMIT" > "$BACKUP_DIR/previous-commit.txt"
   cp -p "$APP_DIR/.env" "$BACKUP_DIR/docker.env"
   chmod 600 "$BACKUP_DIR/docker.env"
+  (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml stop bot) \\
+    || die "could not stop Docker bot for a consistent data backup"
+  CONTAINER_STOPPED=1
   if [[ -d "$APP_DIR/deploy/bot-state" ]]; then
     touch "$BACKUP_DIR/data.present"
-    tar -czf "$BACKUP_DIR/data.tar.gz" -C "$APP_DIR/deploy/bot-state" . || die "could not back up Docker bot state"
+    if ! tar -czf "$BACKUP_DIR/data.tar.gz" -C "$APP_DIR/deploy/bot-state" .; then
+      (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml up -d bot) >/dev/null 2>&1 || true
+      CONTAINER_STOPPED=0
+      die "could not back up Docker bot state; container was started again"
+    fi
     chmod 600 "$BACKUP_DIR/data.tar.gz"
   fi
   if ! git -C "$APP_DIR" fetch --no-tags origin "$COMMIT"; then die "git fetch failed; no checkout performed"; fi
@@ -240,6 +260,7 @@ else
     restore_docker
     die "update rolled back; protected backup: $BACKUP_DIR"
   fi
+  CONTAINER_STOPPED=0
 fi
 
 if (( MINIAPP_EXPECTED )); then
