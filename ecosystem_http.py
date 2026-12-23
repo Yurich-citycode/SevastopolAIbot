@@ -189,6 +189,8 @@ class EcosystemAPI:
             return 200,{"ok":True,"workspace":self.store.workspace_summary(uid)}
         if method == "GET" and path == "/api/admin/summary":
             return 200,{"ok":True,"summary":self.store.admin_summary(uid)}
+        if method == "GET" and path == "/api/admin/venues/queue":
+            return 200,{"ok":True,**self.store.venue_review_queue(uid)}
         if method == "GET" and path == "/api/roles":
             return 200,{"ok":True,"roles":self.store.user_roles(uid)}
         if method == "GET" and path == "/api/contributions":
@@ -383,6 +385,21 @@ class EcosystemAPI:
             code=str(body.get("code") or "")[:128]
             attributed=self.store.attribute_referral_by_code(uid,code,actor_id=uid)
             return 200,{"ok":True,"attributed":bool(attributed),"reward_xp":0}
+        if path == "/api/admin/venues/decision":
+            item_type=str(body.get("item_type") or "")
+            item_id=str(body.get("item_id") or "").strip()[:128]
+            status=str(body.get("status") or "archived")
+            reason=str(body.get("reason") or "")[:500]
+            if not item_id or status not in {"published","archived","draft"}:
+                raise HttpError(400,"venue review requires a valid item_id and status")
+            if item_type=="venue":
+                result=self.store.set_venue_status(item_id,actor_id=uid,status=status,
+                    verified=body.get("verified") is True,reason=reason)
+            elif item_type=="branch":
+                result=self.store.set_branch_status(item_id,actor_id=uid,status=status,reason=reason)
+            else:
+                raise HttpError(400,"item_type must be venue or branch")
+            return 200,{"ok":True,**result}
         if path == "/api/admin/roles/grant":
             grant=self.store.grant_role(int(body.get("subject_id")),str(body.get("role") or ""),granted_by=uid,
                 permissions=body.get("permissions") or [],scope_type=str(body.get("scope_type") or "global"),
