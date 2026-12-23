@@ -331,6 +331,35 @@ class RouteStore:
         with self._connection() as db:
             self._event(db, event_type, str(user_id), route_id, point_id, method, result, details)
 
+    def export_user_data(self, user_id) -> dict:
+        """Return the requesting user's route history and progress."""
+        uid=str(user_id)
+        with self._connection() as db:
+            checkins=[dict(row) for row in db.execute(
+                "SELECT checkin_id,created_at,route_id,point_id,method,latitude,longitude,"
+                "distance_m,verified,xp_awarded,status,reason FROM route_checkins "
+                "WHERE user_id=? ORDER BY created_at",(uid,)
+            )]
+            progress=[dict(row) for row in db.execute(
+                "SELECT route_id,started_at,completed_at,points_total,points_visited,"
+                "progress_percent,status,xp_total,visited_point_ids FROM route_progress "
+                "WHERE user_id=? ORDER BY started_at",(uid,)
+            )]
+            xp=[dict(row) for row in db.execute(
+                "SELECT xp_event_id,route_id,point_id,event_type,xp,created_at,source_id "
+                "FROM xp_log WHERE user_id=? ORDER BY created_at",(uid,)
+            )]
+            contributions=[dict(row) for row in db.execute(
+                "SELECT contribution_id,created_at,route_id,point_id,kind,text,moderation_status "
+                "FROM route_contributions WHERE user_id=? ORDER BY created_at",(uid,)
+            )]
+            analytics=[dict(row) for row in db.execute(
+                "SELECT created_at,event_type,route_id,point_id,method,result,details_json "
+                "FROM analytics WHERE user_id=? ORDER BY created_at",(uid,)
+            )]
+            return {"checkins":checkins,"progress":progress,"xp_log":xp,
+                    "contributions":contributions,"analytics":analytics}
+
     def forget_user(self, user_id) -> int:
         """Delete route-related personal data per request/retention policy."""
         uid = str(user_id)
