@@ -312,11 +312,30 @@ class EcosystemAPI:
         if path == "/api/contributions":
             consent=body.get("consent_public",False)
             if not isinstance(consent,bool): raise HttpError(400,"consent_public must be boolean")
-            cid=self.store.create_contribution(uid,str(body.get("entity_type") or ""),str(body.get("entity_id") or ""),
-                str(body.get("kind") or "note"),text=str(body.get("text") or ""),
-                telegram_file_id=str(body.get("telegram_file_id") or ""),
-                photo_url=str(body.get("photo_url") or ""),consent_public=consent)
-            return 201,{"ok":True,"contribution_id":cid}
+            entity_type=str(body.get("entity_type") or "").strip()
+            entity_id=str(body.get("entity_id") or "").strip()[:128]
+            kind=str(body.get("kind") or "note").strip()
+            text_value=str(body.get("text") or "")[:2500]
+            telegram_file_id=str(body.get("telegram_file_id") or "")[:512]
+            photo_url=str(body.get("photo_url") or "").strip()[:800]
+            if kind not in {"note","photo","condition","correction","place_suggestion","route_suggestion"}:
+                raise HttpError(400,"unsupported contribution type")
+            if kind=="place_suggestion":
+                if entity_type!="location": raise HttpError(400,"place suggestions must target the location catalogue")
+                entity_id=entity_id or ("suggestion_"+secrets.token_urlsafe(12))
+            elif kind=="route_suggestion":
+                if entity_type!="route": raise HttpError(400,"route suggestions must target the route catalogue")
+                entity_id=entity_id or ("suggestion_"+secrets.token_urlsafe(12))
+            elif not entity_id:
+                raise HttpError(400,"entity_id is required for a contribution to an existing object")
+            if photo_url:
+                parsed=urllib.parse.urlsplit(photo_url)
+                if parsed.scheme!="https" or not parsed.netloc or parsed.username or parsed.password:
+                    raise HttpError(400,"photo_url must be a public HTTPS URL")
+            cid=self.store.create_contribution(uid,entity_type,entity_id,kind,text=text_value,
+                telegram_file_id=telegram_file_id,photo_url=photo_url,consent_public=consent)
+            return 201,{"ok":True,"contribution_id":cid,"entity_type":entity_type,
+                        "entity_id":entity_id,"moderation_status":"pending"}
         if path == "/api/creator/applications":
             if body.get("consent") is not True: raise HttpError(400,"explicit application consent is required")
             links=body.get("links") or []; topics=body.get("topics") or []
