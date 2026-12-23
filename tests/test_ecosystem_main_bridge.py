@@ -68,7 +68,8 @@ def test_member_pass_qr_is_expiring_scoped_and_single_use_for_privilege_redempti
 
     api.dispatch("GET","/api/me",{},7)
     store.grant_role(7,"venue_manager",granted_by=42,
-        permissions=["view","manage_privileges"],scope_type="venue",scope_id=venue["venue_id"])
+        permissions=["view","manage_privileges"],scope_type="venue",scope_id=venue["venue_id"],
+        reason="test employee access")
 
     status,member_pass=api.dispatch("GET","/api/passport/qr",{},42)
     assert status==200 and member_pass["image"].startswith("data:image/svg+xml;base64,")
@@ -135,7 +136,7 @@ def test_venue_branch_and_privilege_workflows_are_scoped_and_unpublished(tmp_pat
     denied_publish=False
     try:
         store.create_branch(
-            "branch-published","venue-published","Must remain reviewed",actor_id=42,
+            "branch-published",venue["venue_id"],"Must remain reviewed",actor_id=42,
             status="published"
         )
     except PermissionError:
@@ -172,7 +173,7 @@ def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main
     assert status==200 and attributed["attributed"] is True
     assert store.referral_summary(42)=={"bot_started":1}
     assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
-    assert store.get_passport(7,viewer_id=7)["xp_balance"]==0
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10  # canonical bot passport creation only
 
     store.add_catalog_entity("location","loc-campaign","Harbour",actor_id=42,status="published")
     contribution_id=store.create_contribution(
@@ -183,7 +184,7 @@ def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main
     )
     assert store.referral_summary(42)=={"qualified":1}
     assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
-    assert store.get_passport(7,viewer_id=7)["xp_balance"]==0
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10  # no campaign XP was added
 
 
 def test_campaign_start_payload_does_not_trigger_legacy_join_referral():
