@@ -44,6 +44,55 @@ class FakeBot:
 
 
 
+
+def test_member_pass_qr_is_expiring_scoped_and_single_use_for_privilege_redemption(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+
+    status,venue=api.dispatch("POST","/api/venues",{"title":"Verified partner"},42)
+    assert status==201
+    store.set_venue_status(venue["venue_id"],actor_id=42,status="published",verified=True,reason="approved")
+    status,branch=api.dispatch("POST","/api/venues/branches",{
+        "venue_id":venue["venue_id"],"title":"Published branch","address":"Sevastopol"
+    },42)
+    assert status==201
+    store.set_branch_status(branch["branch_id"],actor_id=42,status="published",reason="approved")
+    status,perk=api.dispatch("POST","/api/venues/privileges",{
+        "venue_id":venue["venue_id"],"title":"Member discount","benefit_type":"percent",
+        "benefit_value":"5%","starts_at":"2026-01-01T00:00:00Z",
+        "ends_at":"2099-01-01T00:00:00Z","branch_ids":[branch["branch_id"]],
+    },42)
+    assert status==201
+
+    api.dispatch("GET","/api/me",{},7)
+    store.grant_role(7,"venue_manager",granted_by=42,
+        permissions=["view","manage_privileges"],scope_type="venue",scope_id=venue["venue_id"])
+
+    status,member_pass=api.dispatch("GET","/api/passport/qr",{},42)
+    assert status==200 and member_pass["image"].startswith("data:image/svg+xml;base64,")
+    assert member_pass["token"]
+
+    status,result=api.dispatch("POST","/api/privileges/redeem",{
+        "member_pass":member_pass["token"],"privilege_id":perk["privilege_id"],
+        "branch_id":branch["branch_id"],"idempotency_key":"redemption-once",
+    },7)
+    assert status==200 and result["ok"] is True and result["duplicate"] is False
+    with store._db() as db:
+        assert db.execute("SELECT count(*) FROM privilege_redemptions").fetchone()[0]==1
+
+    denied=False
+    try:
+        api.dispatch("POST","/api/privileges/redeem",{
+            "member_pass":member_pass["token"],"privilege_id":perk["privilege_id"],
+            "branch_id":branch["branch_id"],"idempotency_key":"second-redemption",
+        },7)
+    except Exception as exc:
+        from ecosystem_http import HttpError
+        denied=isinstance(exc,HttpError) and exc.status==403
+    assert denied
+
 def test_venue_branch_and_privilege_workflows_are_scoped_and_unpublished(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
