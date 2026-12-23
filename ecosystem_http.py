@@ -851,6 +851,15 @@ class MainBotAPI(EcosystemAPI):
                         reason="gps_accuracy_low",xp=0,points_total=len(mandatory),mandatory_point_ids=mandatory)
                 return 200,{"ok":True,"checkin":{"ok":False,"reason":"gps_accuracy_low","xp":0}}
             result=mod.route_checkin(uid,str(identity.get("username") or ""),route_item,point_id,latitude,longitude,method="gps")
+            if result.get("ok") and result.get("checkin_id"):
+                try:
+                    self.store.record_route_evidence(
+                        uid,route_id,point_id,source_checkin_id=str(result["checkin_id"]),actor_id=uid
+                    )
+                except Exception:
+                    # The accepted route visit and its XP live in the canonical
+                    # route/bot state. A referral mirror failure must not undo it.
+                    LOG.exception("Could not mirror accepted route visit into referral evidence store")
             _,user=self._main_user(uid)
             return 200,{"ok":True,"checkin":result,"passport":{"telegram_id":uid,"xp":user["xp"],"rank":user["rank"],"passport_id":user["passport_id"]}}
         if method == "POST" and path == "/api/checkins" and str(body.get("entity_type"))=="event":
