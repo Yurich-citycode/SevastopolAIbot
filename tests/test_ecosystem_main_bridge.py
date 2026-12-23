@@ -46,6 +46,61 @@ class FakeBot:
 
 
 
+
+def test_route_referral_campaign_scope_matches_route_or_point_without_coordinates(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    api.dispatch("GET","/api/me",{},7)
+
+    status,route_campaign=api.dispatch("POST","/api/campaigns",{
+        "kind":"general","scope_type":"route","scope_id":"route-harbour",
+        "starts_at":"2026-01-01T00:00:00Z","ends_at":"2099-01-01T00:00:00Z",
+        "qualification_event":"geo_checkin","inviter_xp":0,"invitee_xp":0,
+    },42)
+    assert status==201
+    api.dispatch("POST","/api/referrals/attribute",{"code":route_campaign["code"]},7)
+
+    wrong=store.record_route_evidence(
+        7,"route-other","point-1",source_checkin_id="legacy-checkin-1",actor_id=7
+    )
+    assert wrong["qualified"] is False
+    assert store.referral_summary(42)=={"bot_started":1}
+    right=store.record_route_evidence(
+        7,"route-harbour","point-2",source_checkin_id="legacy-checkin-2",actor_id=7
+    )
+    assert right["qualified"] is True
+    assert store.referral_summary(42)=={"qualified":1}
+    with store._db() as db:
+        row=db.execute("SELECT latitude,longitude,accuracy_m FROM checkins WHERE checkin_id=?",
+            (right["checkin_id"],)).fetchone()
+        assert row["latitude"] is None and row["longitude"] is None and row["accuracy_m"] is None
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10
+
+
+def test_route_point_referral_campaign_scope_does_not_match_another_point(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    api.dispatch("GET","/api/me",{},7)
+    status,campaign=api.dispatch("POST","/api/campaigns",{
+        "kind":"general","scope_type":"route_point","scope_id":"point-allowed",
+        "starts_at":"2026-01-01T00:00:00Z","ends_at":"2099-01-01T00:00:00Z",
+        "qualification_event":"geo_checkin","inviter_xp":0,"invitee_xp":0,
+    },42)
+    assert status==201
+    api.dispatch("POST","/api/referrals/attribute",{"code":campaign["code"]},7)
+    wrong=store.record_route_evidence(
+        7,"route-harbour","point-other",source_checkin_id="checkin-other",actor_id=7
+    )
+    assert wrong["qualified"] is False
+    right=store.record_route_evidence(
+        7,"route-harbour","point-allowed",source_checkin_id="checkin-allowed",actor_id=7
+    )
+    assert right["qualified"] is True
+
 def test_global_organizer_can_create_scoped_event_review_registrations_and_attendance(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
