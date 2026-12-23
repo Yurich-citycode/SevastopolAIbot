@@ -181,8 +181,8 @@ class EcosystemAPI:
             return 200,{"ok":True,"perks":self.store.active_privileges()}
         if method == "GET" and path == "/api/growth":
             roles={r["role"] for r in self.store.user_roles(uid)}
-            if not roles.intersection({"verified_creator","campaign_partner","owner","admin"}):
-                raise HttpError(403,"Creator/partner workspace role required")
+            if not roles.intersection({"verified_creator","campaign_partner","organizer","partner_manager","venue_manager","owner","admin"}):
+                raise HttpError(403,"Creator, organizer, or partner workspace role required")
             campaigns=self.store.owned_campaigns(uid)
             return 200,{"ok":True,"campaigns":campaigns,"referrals":self.store.referral_summary(uid)}
         if method == "GET" and path == "/api/workspace":
@@ -284,12 +284,50 @@ class EcosystemAPI:
                 links=[str(x)[:300] for x in links],topics=[str(x)[:80] for x in topics],
                 city=str(body.get("city") or "")[:80],contact=str(body.get("contact") or "")[:120],consent=True)
             return 201,{"ok":True,"application_id":application_id}
+        if path == "/api/campaigns":
+            kind=str(body.get("kind") or "creator").strip()
+            if kind not in {"creator","partner","event","general"}:
+                raise HttpError(400,"unsupported campaign kind")
+            qualification_event=str(body.get("qualification_event") or "geo_checkin").strip()
+            if qualification_event not in {"geo_checkin","event_attended","approved_contribution"}:
+                raise HttpError(400,"unsupported campaign qualification event")
+            defaults={"creator":("global",""),"general":("global",""),"partner":("venue",""),"event":("event","")}
+            default_scope,default_id=defaults[kind]
+            scope_type=str(body.get("scope_type") or default_scope).strip()
+            scope_id=str(body.get("scope_id") or default_id).strip()[:128]
+            if scope_type not in {"global","venue","event","location","route","route_point","venue_branch"}:
+                raise HttpError(400,"unsupported campaign scope")
+            if scope_type=="global":
+                scope_id=""
+            elif not scope_id:
+                raise HttpError(400,"scope_id is required for a scoped campaign")
+            starts_at=str(body.get("starts_at") or "").strip()
+            ends_at=str(body.get("ends_at") or "").strip()
+            if not starts_at or not ends_at:
+                raise HttpError(400,"campaign start and end timestamps are required")
+            try:
+                inviter_xp=int(body.get("inviter_xp") or 0)
+                invitee_xp=int(body.get("invitee_xp") or 0)
+                max_uses=None if body.get("max_uses") in (None,"") else int(body.get("max_uses"))
+            except (TypeError,ValueError) as exc:
+                raise HttpError(400,"campaign XP and max_uses must be integers") from exc
+            if inviter_xp<0 or invitee_xp<0 or (max_uses is not None and max_uses<1):
+                raise HttpError(400,"campaign rewards and limits cannot be negative or zero")
+            rules=body.get("rules") or {}
+            if not isinstance(rules,dict):
+                raise HttpError(400,"campaign rules must be an object")
+            code=secrets.token_urlsafe(9)
+            campaign_id=self.store.create_campaign(
+                owner_id=uid,kind=kind,scope_type=scope_type,scope_id=scope_id,code=code,
+                starts_at=starts_at,ends_at=ends_at,qualification_event=qualification_event,
+                inviter_xp=inviter_xp,invitee_xp=invitee_xp,max_uses=max_uses,rules=rules,
+            )
+            deep_link=f"https://t.me/SevastopolAIBot?start=camp_{code}"
+            return 201,{"ok":True,"campaign_id":campaign_id,"code":code,"deep_link":deep_link,
+                        "qualification_event":qualification_event,"status":"active"}
         if path == "/api/referrals/attribute":
             code=str(body.get("code") or "")[:128]
-            with self.store._db() as db:
-                campaign=db.execute("SELECT owner_id FROM campaigns WHERE code=? AND status='active'",(code,)).fetchone()
-            if not campaign: return 200,{"ok":False,"attributed":False}
-            attributed=self.store.attribute_referral(uid,int(campaign["owner_id"]),code,actor_id=uid)
+            attributed=self.store.attribute_referral_by_code(uid,code,actor_id=uid)
             return 200,{"ok":True,"attributed":bool(attributed),"reward_xp":0}
         if path == "/api/admin/roles/grant":
             grant=self.store.grant_role(int(body.get("subject_id")),str(body.get("role") or ""),granted_by=uid,
@@ -704,7 +742,6 @@ class MainBotAPI(EcosystemAPI):
         if path in {"/api/events/publish", "/api/events/geofence"}:
             body["xp_reward"] = 0; body["xp_participant"] = 0; body["xp_referrer"] = 0
         if path == "/api/contributions/decision": body["xp_reward"] = 0
-        if path == "/api/campaigns": body["inviter_xp"] = 0; body["invitee_xp"] = 0
         if method == "POST" and path == "/api/checkins" and str(body.get("entity_type") or "") in {"location","venue_branch"}:
             current={(item["entity_type"],item["entity_id"]) for item in self._source_checkin_targets()}
             if (str(body.get("entity_type") or ""),str(body.get("entity_id") or "")) not in current:
