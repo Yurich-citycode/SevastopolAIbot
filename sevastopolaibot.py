@@ -129,7 +129,7 @@ for _oid in env_ids("OWNER_IDS") + env_ids("OWNER_ID") + env_ids("ADMIN_ID"):
         OWNER_IDS.append(_oid)
 # Первый владелец — «главный» для старых мест в коде.
 OWNER_ID = OWNER_IDS[0] if OWNER_IDS else None
-# OWNER_INVITE намеренно не поддерживается: владение назначается только
+# Механизм пригласительного кода владельца отключён: права назначаются только
 # через заранее заданные OWNER_IDS/OWNER_ID/ADMIN_ID или команду /add_owner
 # действующим владельцем. Никаких публичных bootstrap-кодов в /start.
 # Админы: ADMIN_IDS (несколько через запятую) + все владельцы.
