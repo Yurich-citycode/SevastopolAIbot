@@ -13,6 +13,8 @@ grep -q 'systemctl stop sevastopol-ai-bot' "$SCRIPT"
 grep -q 'docker compose -f deploy/docker-compose.server.yml stop bot' "$SCRIPT"
 grep -q 'MINIAPP_API_URL' "$SCRIPT"
 grep -q 'MINIAPP_HTTP_PORT' "$SCRIPT"
+grep -q 'STATE_FILE is not configured' "$SCRIPT"
+grep -q 'BACKUP_DIR is not configured' "$SCRIPT"
 
 if bash "$SCRIPT" --mode invalid >/dev/null 2>&1; then
   echo "invalid mode unexpectedly accepted" >&2
