@@ -912,16 +912,22 @@ class EcosystemStore:
                             metadata={"actor_id":actor_id,"reason":reason[:300]})
             db.commit(); return True
 
-    def pending_referral_rewards(self, invitee_id:int):
+    def pending_referral_rewards(self, invitee_id:int|None=None, limit=500):
         with self._db() as db:
-            return [dict(row) for row in db.execute(
+            size=max(1,min(2000,int(limit)))
+            sql=(
                 "SELECT a.invitee_id,a.inviter_id,a.campaign_id,a.qualified_event_id,"
                 "a.inviter_reward_source,a.invitee_reward_source,c.inviter_xp,c.invitee_xp,"
                 "c.scope_type,c.scope_id FROM referral_attributions a "
-                "JOIN campaigns c USING(campaign_id) "
-                "WHERE a.invitee_id=? AND a.status='reward_pending'",
-                (int(invitee_id),)
-            )]
+                "JOIN campaigns c USING(campaign_id) WHERE a.status='reward_pending'"
+            )
+            params=()
+            if invitee_id is not None:
+                sql+=" AND a.invitee_id=?"
+                params=(int(invitee_id),)
+            sql+=" ORDER BY a.qualified_at LIMIT ?"
+            params=params+(size,)
+            return [dict(row) for row in db.execute(sql,params)]
 
     def mark_referral_rewards_issued(self, invitee_id:int, qualified_event_id:str, *, actor_id:int):
         now=_now()
