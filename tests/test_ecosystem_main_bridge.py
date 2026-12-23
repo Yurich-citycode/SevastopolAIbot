@@ -542,6 +542,7 @@ def test_public_contribution_cannot_bypass_explicit_passport_consent(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
     store.ensure_user(42,"member","Member")
+    store.bootstrap_owner(42,"x"*40)
     store.set_catalog_entity("location","loc-1",status="published",title="Published place",
         payload={},actor_id=42)
     api=MainBotAPI(store,"123456:token",bot_module=bot)
