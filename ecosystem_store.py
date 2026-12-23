@@ -980,6 +980,13 @@ class EcosystemStore:
                     result.extend([dict(r) for r in db.execute("SELECT event_id,title,status,starts_at,ends_at,latitude,longitude,checkin_mode FROM events WHERE event_id=?",(scope["scope_id"],))])
             if self._has_role(db,int(viewer_id),{"owner","admin"}):
                 result.append({"admin":True})
+                for row in db.execute("SELECT venue_id,title,status,verified FROM venues ORDER BY updated_at DESC LIMIT 200"):
+                    venue=dict(row)
+                    venue["branches"]=[dict(branch) for branch in db.execute(
+                        "SELECT branch_id,title,address,latitude,longitude,status FROM venue_branches WHERE venue_id=? ORDER BY title",
+                        (venue["venue_id"],)
+                    )]
+                    result.append(venue)
                 result.extend([dict(r) for r in db.execute("SELECT event_id,title,status,starts_at,ends_at,latitude,longitude,checkin_mode FROM events ORDER BY starts_at DESC LIMIT 100")])
             return result
 
