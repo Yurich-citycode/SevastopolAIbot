@@ -42,6 +42,52 @@ class FakeBot:
     def create_passport_if_not_exists(self,user): self.PASSPORTS[user.id]={"passport_id":"CC-new","name":user.full_name,"xp":10}
 
 
+
+def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main_xp(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+
+    payload={
+        "kind":"general","scope_type":"global",
+        "starts_at":"2026-01-01T00:00:00Z","ends_at":"2099-01-01T00:00:00Z",
+        "qualification_event":"approved_contribution","inviter_xp":0,"invitee_xp":0,
+    }
+    status,locked=api.dispatch("POST","/api/campaigns",payload|{"inviter_xp":5},42)
+    assert status==409 and "ledger migration" in locked["error"]
+
+    status,created=api.dispatch("POST","/api/campaigns",payload,42)
+    assert status==201
+    assert created["deep_link"].endswith("?start=camp_"+created["code"])
+
+    # This first request creates the invitee in both the canonical bot and
+    # auxiliary workflow store before the signed/deep-link attribution.
+    api.dispatch("GET","/api/me",{},7)
+    status,attributed=api.dispatch("POST","/api/referrals/attribute",{"code":created["code"]},7)
+    assert status==200 and attributed["attributed"] is True
+    assert store.referral_summary(42)=={"bot_started":1}
+    assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==0
+
+    store.add_catalog_entity("location","loc-campaign","Harbour",actor_id=42,status="published")
+    contribution_id=store.create_contribution(
+        7,"location","loc-campaign","note",text="A verified local note"
+    )
+    store.moderate_contribution(
+        contribution_id,moderator_id=42,approve=True,reason="Reviewed and approved"
+    )
+    assert store.referral_summary(42)=={"qualified":1}
+    assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==0
+
+
+def test_campaign_start_payload_does_not_trigger_legacy_join_referral():
+    assert main_bot.parse_start_payload("/start camp_AbCdEf_123")==(
+        None,"camp_AbCdEf_123"
+    )
+    assert main_bot.parse_start_payload("/start ref_42")== (42,None)
+
 def test_http_server_requires_main_bot_context_and_loopback(tmp_path,monkeypatch):
     import pytest
     bot=FakeBot(); loop=SimpleNamespace(is_running=lambda:True)
