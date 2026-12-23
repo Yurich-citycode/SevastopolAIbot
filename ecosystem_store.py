@@ -939,7 +939,12 @@ class EcosystemStore:
             if weekdays and datetime.now(timezone.utc).weekday() not in {int(day) for day in weekdays}:
                 db.rollback(); return {"ok":False,"reason":"not_available_today"}
             if p["max_uses"] is not None and p["uses"]>=p["max_uses"]: db.rollback(); return {"ok":False,"reason":"limit_reached"}
-            branch=db.execute("SELECT 1 FROM venue_branches WHERE branch_id=? AND venue_id=? AND status='published'",(branch_id,p["partner_id"])).fetchone()
+            branch=db.execute(
+                "SELECT 1 FROM venue_branches b JOIN venues v ON v.venue_id=b.venue_id "
+                "WHERE b.branch_id=? AND b.venue_id=? AND b.status='published' "
+                "AND v.status='published' AND v.verified=1",
+                (branch_id,p["partner_id"])
+            ).fetchone()
             if not branch: db.rollback(); return {"ok":False,"reason":"branch_not_authorized"}
             permitted=json.loads(p["branch_ids_json"])
             if permitted and branch_id not in permitted: db.rollback(); return {"ok":False,"reason":"branch_not_in_scope"}
