@@ -1024,6 +1024,21 @@ class EcosystemStore:
                 result.extend([dict(r) for r in db.execute("SELECT event_id,title,status,starts_at,ends_at,latitude,longitude,checkin_mode FROM events ORDER BY starts_at DESC LIMIT 100")])
             return result
 
+    def venue_review_queue(self,viewer_id:int,limit=100):
+        with self._db() as db:
+            if not self._has_permission(db,int(viewer_id),"publish"):
+                raise PermissionError("global publish permission required")
+            size=max(1,min(200,int(limit)))
+            venues=[dict(row) for row in db.execute(
+                "SELECT venue_id,brand_id,owner_id,title,verified,status,created_at FROM venues WHERE status='draft' ORDER BY created_at LIMIT ?",
+                (size,)
+            )]
+            branches=[dict(row) for row in db.execute(
+                "SELECT branch_id,venue_id,title,address,latitude,longitude,status,created_at FROM venue_branches WHERE status='draft' ORDER BY created_at LIMIT ?",
+                (size,)
+            )]
+            return {"venues":venues,"branches":branches}
+
     def admin_summary(self,viewer_id:int):
         with self._db() as db:
             if not self._has_permission(db,int(viewer_id),"export"):
