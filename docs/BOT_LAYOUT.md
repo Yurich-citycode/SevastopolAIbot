@@ -1,31 +1,30 @@
-# Bot layout and GitHub cleanup decision
+# Bot code and isolated TEST deployment
 
-## Two bot instances — keep these paths
+## One canonical codebase, two runtime instances
 
-| Role | Canonical path in the bot repository | Storage and release rule |
-|---|---|---|
-| Main/server bot | Repository root: `sevastopolaibot.py`, `route_core.py`, `alive_map.py`, root `requirements.txt`, `deploy/` | Keep existing root paths while the server updater expects them. No production deployment from TEST commits. Runtime/server revision is not independently verified yet. |
-| TEST bot | `citycode_clone/` | Keep as an isolated TEST copy until the feature set is accepted and common modules can safely be extracted. Use separate test token, admin IDs, `STATE_FILE`, `BACKUP_DIR`; payment and publication flags off. Empty `SPREADSHEET_ID` uses the bundled read-only data snapshot. |
+The repository root is the only source of the current bot code. It includes the Telegram bot, Passport/XP logic, Mini App frontend and API, routes/check-ins, QR issue/revoke, data helpers, and `requirements.txt`.
 
-There should not be a third bot implementation. `testwidgetsbot/` is an older experiment, not the active TEST bot; audit its remaining use before archival/removal. `citycode_clone` is intentionally not renamed because the Colab notebook and update instructions use that path.
+The same pinned commit is installed into two separate server directories:
 
-## Current GitHub snapshot
+| Instance | Code directory | Config | Persistent data | Service |
+|---|---|---|---|---|
+| Production | `/opt/sevastopol-ai-bot` | `/etc/sevastopol-ai-bot.env` | `/var/lib/sevastopol-ai-bot` | `sevastopol-ai-bot` |
+| TEST | `/opt/sevastopol-ai-bot-test` | `/etc/sevastopol-ai-bot-test.env` | `/var/lib/sevastopol-ai-bot-test` | `sevastopol-ai-bot-test` |
 
-- Default `main` currently contains the public website shell (`README.md`, `suggest.html`, `alive-maps.html`, route specification and `.nojekyll`), **not the bot source**.
-- Working/release-candidate branch is `arena/34896a7b-sevastopolaibot`, currently at `c32e5e3`; it contains both root bot and `citycode_clone/` and merges the `main` website baseline without deleting its pages. Draft PR **#36** proposes this unified tree; it is not merged.
-- `pages-preview` is the live GitHub Pages source (`/docs`). Do not delete or rename it until the site has been moved and verified.
-- `Sergeich` has six unique commits beyond the shared bot base. Its admin people/search/export work is represented in the current clone; its event-parser removals are **not** copied because the Master Spec requires event workflows/moderation and removal would reduce coverage. Keep this branch until all unique release changes are compared and either integrated or explicitly archived.
-- `testroutes09.12` has eight unique commits and an older route sandbox plus checksummed code archive. Do not delete it before confirming which route implementation/history is retained.
+Both directories are unpacked from the same GitHub commit, not maintained as two edited code copies. The test instance is configured with a separate Telegram test token and its own state, route database, ecosystem database, backups, and API port (`8788`; production uses `8787`). TEST mode refuses the known production Google Sheets IDs and defaults to the bundled read-only workbook snapshot. Its `TEST_DATA_DIR` cannot overlap production storage.
 
-## Safe final shape
+## How updates are promoted
 
-1. Keep two bot directories in one canonical bot tree: root main bot + `citycode_clone/` TEST bot.
-2. Keep the website files intact and preserve the active Pages source while preparing a reviewable integration into `main`.
-3. Maintain only the current TEST/release-candidate branch for bot work; remove stale bot branches only after their unique commits are integrated or preserved in an agreed archive/tag. Keep the Pages branch until migration verification.
-4. Merge to `main` and change the server only after TEST acceptance; server deploy remains a separate, manually approved step.
+1. Update the TEST instance from a full pinned GitHub commit with `deploy/test/update_from_github.sh` and verify it.
+2. Only after TEST acceptance, update production to that same commit with `deploy/update_from_github.sh`.
+3. Each updater has a dry-run by default; `--apply` is required to change the server. The production updater does not touch TEST; the TEST updater does not touch production.
 
-## What is not yet proven
+The production updater can be downloaded directly from GitHub, so Vadik does not need to be in a local repository directory to run it. Deployment mode must still match the server (systemd or Docker); auto-detection refuses ambiguous layouts.
 
-- The production server's active commit and configuration.
-- Live Telegram end-to-end behavior (no TEST token was available in the workspace).
-- Whether the old updater package and `testwidgetsbot/` are still consumed by a server/operator workflow.
+## Legacy TEST code
+
+`citycode_clone/` is an older isolated implementation with its own tests and ecosystem features. It is not the source for the new full-feature TEST instance and must not be described as being byte-for-byte or feature-for-feature equivalent to the root bot. Keep it for historical test coverage until its scenarios have been audited and migrated; do not use its updater as the release path for the new shared-source TEST instance.
+
+## Acceptance limits
+
+A pinned download, passing CI, and a running systemd process do not prove live Telegram acceptance. The server operator still needs a separate TEST bot token/admin, a safe TEST workbook or the bundled snapshot, and a TEST HTTPS URL to exercise the Mini App in Telegram. Current source data has no usable `RoutePoints` sheet, so real route-point cards require route-point data even though the GPS/QR code paths are tested.

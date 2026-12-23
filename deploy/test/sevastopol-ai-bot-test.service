@@ -1,0 +1,22 @@
+[Unit]
+Description=Sevastopol AI Bot (isolated TEST instance)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sevastopolbot-test
+Group=sevastopolbot-test
+WorkingDirectory=/opt/sevastopol-ai-bot-test
+EnvironmentFile=/etc/sevastopol-ai-bot-test.env
+ExecStart=/opt/sevastopol-ai-bot-test/.venv/bin/python -u sevastopolaibot.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sevastopol-ai-bot-test
+
+[Install]
+WantedBy=multi-user.target

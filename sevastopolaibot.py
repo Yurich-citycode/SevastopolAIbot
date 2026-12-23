@@ -109,10 +109,17 @@ def env_ids(name: str) -> list[int]:
 load_env()
 
 TG_TOKEN = env_str("TG_TOKEN") or env_str("BOT_TOKEN")
-SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
-if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
-    logger.info("SPREADSHEET_ID в настройках устарел — читаю новую таблицу %s", DEFAULT_SPREADSHEET_ID)
-    SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
+TEST_MODE = env_str("TEST_MODE", "0").lower() in {"1", "true", "yes", "on"}
+if TEST_MODE:
+    # A test instance must never silently fall back to the live spreadsheet.
+    SPREADSHEET_ID = os.getenv("SPREADSHEET_ID", "").strip()
+    if SPREADSHEET_ID in ({DEFAULT_SPREADSHEET_ID} | OLD_SPREADSHEET_IDS):
+        raise RuntimeError("TEST_MODE refuses the production Google Sheets ID")
+else:
+    SPREADSHEET_ID = env_str("SPREADSHEET_ID", DEFAULT_SPREADSHEET_ID)
+    if SPREADSHEET_ID in OLD_SPREADSHEET_IDS:
+        logger.info("SPREADSHEET_ID в настройках устарел — читаю новую таблицу %s", DEFAULT_SPREADSHEET_ID)
+        SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
 
 # Владельцы — полные права, их может быть несколько (OWNER_IDS через запятую).
 # Старые одиночные OWNER_ID и ADMIN_ID тоже понимаем.
@@ -137,11 +144,12 @@ if not NEWS_CHANNEL_URL.startswith(("http://", "https://")):
     NEWS_CHANNEL_URL = DEFAULT_NEWS_CHANNEL_URL
 SUGGEST_FORM_URL = env_str("SUGGEST_FORM_URL", DEFAULT_SUGGEST_FORM_URL)
 REFRESH_SECONDS = env_int("REFRESH_SECONDS", 600)
-STATE_FILE = env_str("STATE_FILE", "bot_state.json")
-MINIAPP_URL = env_str("MINIAPP_URL", "https://yurich-citycode.github.io/SevastopolAIbot/").strip()
+TEST_DATA_DIR = Path(env_str("TEST_DATA_DIR", "/var/lib/sevastopol-ai-bot-test")).expanduser()
+STATE_FILE = env_str("STATE_FILE", str(TEST_DATA_DIR / "bot_state.json") if TEST_MODE else "bot_state.json")
+MINIAPP_URL = env_str("MINIAPP_URL", "" if TEST_MODE else "https://yurich-citycode.github.io/SevastopolAIbot/").strip()
 MINIAPP_API_URL = env_str("MINIAPP_API_URL", "").strip().rstrip("/")
 MINIAPP_HTTP_HOST = env_str("MINIAPP_HTTP_HOST", "127.0.0.1")
-MINIAPP_HTTP_PORT = env_int("MINIAPP_HTTP_PORT", 8787) or 8787
+MINIAPP_HTTP_PORT = env_int("MINIAPP_HTTP_PORT", 8788 if TEST_MODE else 8787) or (8788 if TEST_MODE else 8787)
 ECOSYSTEM_DB_PATH = env_str("ECOSYSTEM_DB_PATH", str(Path(STATE_FILE).expanduser().resolve().parent / "ecosystem.sqlite3"))
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     logger.warning("MINIAPP_URL must be HTTPS; the Mini App button is disabled")
@@ -178,6 +186,19 @@ _state_path = Path(STATE_FILE).expanduser()
 _default_route_db = ((_state_path.parent if _state_path.is_absolute() else BASE_DIR / _state_path.parent)
                      / "route_data.sqlite3")
 ROUTE_DB_PATH = Path(env_str("ROUTE_DB_FILE", str(_default_route_db))).expanduser()
+if TEST_MODE:
+    _test_data_root = TEST_DATA_DIR.resolve()
+    _production_data_root = Path("/var/lib/sevastopol-ai-bot").resolve()
+    if (_test_data_root == _production_data_root
+            or _test_data_root.is_relative_to(_production_data_root)
+            or _production_data_root.is_relative_to(_test_data_root)):
+        raise RuntimeError("TEST_MODE data root must be isolated from /var/lib/sevastopol-ai-bot")
+    for _label, _path in (("STATE_FILE", Path(STATE_FILE).expanduser()),
+                          ("ROUTE_DB_FILE", ROUTE_DB_PATH),
+                          ("ECOSYSTEM_DB_PATH", Path(ECOSYSTEM_DB_PATH).expanduser())):
+        _resolved = _path.resolve()
+        if not _resolved.is_relative_to(_test_data_root):
+            raise RuntimeError(f"TEST_MODE requires {_label} to stay under {_test_data_root}")
 ROUTE_XP_START = env_int("ROUTE_XP_START", 5)
 ROUTE_XP_POINT = env_int("ROUTE_XP_POINT", 20)
 ROUTE_XP_COMPLETE = env_int("ROUTE_XP_COMPLETE", 50)
@@ -188,7 +209,7 @@ ROUTE_XP_POINT = 20 if ROUTE_XP_POINT is None else ROUTE_XP_POINT
 ROUTE_XP_COMPLETE = 50 if ROUTE_XP_COMPLETE is None else ROUTE_XP_COMPLETE
 ROUTE_XP_APPROVED_PHOTO = 15 if ROUTE_XP_APPROVED_PHOTO is None else ROUTE_XP_APPROVED_PHOTO
 ROUTE_XP_APPROVED_NOTE = 10 if ROUTE_XP_APPROVED_NOTE is None else ROUTE_XP_APPROVED_NOTE
-CHANNEL_ID = env_str("CHANNEL_ID", "@Sevastopol_AI")
+CHANNEL_ID = env_str("CHANNEL_ID", "" if TEST_MODE else "@Sevastopol_AI")
 LAST_CACHE_UPDATE = None
 CACHE_LOCK = asyncio.Lock()
 
@@ -257,8 +278,13 @@ LOCAL_XLSX = Path(__file__).resolve().with_name("Sevastopol AI База.xlsx")
 
 
 async def _open_excel():
-    """Копия из Google Sheets; если Google недоступен или таблица закрыта — локальный файл."""
+    """Load the selected sheet, or a local read-only snapshot in isolated TEST mode."""
     loop = asyncio.get_running_loop()
+    if TEST_MODE and not SPREADSHEET_ID:
+        if not LOCAL_XLSX.is_file():
+            raise RuntimeError("TEST_MODE has no test spreadsheet ID and no bundled read-only XLSX snapshot")
+        logger.info("TEST_MODE: using local read-only workbook snapshot; no Google Sheet is contacted")
+        return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
     url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=xlsx"
     logger.info("🔄 Кэш: обновление из Google Sheets")
     try:
@@ -3324,7 +3350,7 @@ async def cmd_routes_pending(message: types.Message):
 
 DATA_KEEP_DAYS = env_int("DATA_KEEP_DAYS", 365) or 365  # политика: 1 год после последнего действия
 PAYMENT_KEEP_DAYS = 5 * 365  # сведения об оплатах — 5 лет
-BACKUP_DIR = env_str("BACKUP_DIR", "backups")
+BACKUP_DIR = env_str("BACKUP_DIR", str(TEST_DATA_DIR / "backups") if TEST_MODE else "backups")
 BACKUP_KEEP = env_int("BACKUP_KEEP", 14) or 14
 
 
@@ -3702,8 +3728,10 @@ def offer_seats() -> list[int]:
 
 DATA_KEEP_DAYS = env_int("DATA_KEEP_DAYS", 365) or 365  # политика: 1 год после последнего действия
 PAYMENT_KEEP_DAYS = 5 * 365  # сведения об оплатах — 5 лет
-BACKUP_DIR = env_str("BACKUP_DIR", "backups")
+BACKUP_DIR = env_str("BACKUP_DIR", str(TEST_DATA_DIR / "backups") if TEST_MODE else "backups")
 BACKUP_KEEP = env_int("BACKUP_KEEP", 14) or 14
+if TEST_MODE and not Path(BACKUP_DIR).expanduser().resolve().is_relative_to(TEST_DATA_DIR.resolve()):
+    raise RuntimeError(f"TEST_MODE requires BACKUP_DIR to stay under {TEST_DATA_DIR}")
 
 
 def last_seen(p: dict) -> datetime | None:
