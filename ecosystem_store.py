@@ -104,9 +104,16 @@ class EcosystemStore:
     @staticmethod
     def _has_permission(db, subject_id: int, permission: str, entity_type="global", entity_id="") -> bool:
         now=_now()
+        branch_venue_id=None
+        if entity_type=="venue_branch":
+            branch=db.execute("SELECT venue_id FROM venue_branches WHERE branch_id=?",(str(entity_id),)).fetchone()
+            branch_venue_id=str(branch["venue_id"]) if branch else None
         rows=db.execute("SELECT scope_type,scope_id,permissions_json FROM roles WHERE telegram_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)",(int(subject_id),now)).fetchall()
         for row in rows:
-            scope_ok=row["scope_type"]=="global" or (row["scope_type"]==entity_type and row["scope_id"]==str(entity_id))
+            scope_ok=(row["scope_type"]=="global"
+                or (row["scope_type"]==entity_type and row["scope_id"]==str(entity_id))
+                or (entity_type=="venue_branch" and branch_venue_id is not None
+                    and row["scope_type"]=="venue" and row["scope_id"]==branch_venue_id))
             if scope_ok and permission in json.loads(row["permissions_json"]): return True
         return False
 
