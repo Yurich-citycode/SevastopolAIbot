@@ -54,8 +54,13 @@ def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main
         "starts_at":"2026-01-01T00:00:00Z","ends_at":"2099-01-01T00:00:00Z",
         "qualification_event":"approved_contribution","inviter_xp":0,"invitee_xp":0,
     }
-    status,locked=api.dispatch("POST","/api/campaigns",payload|{"inviter_xp":5},42)
-    assert status==409 and "ledger migration" in locked["error"]
+    try:
+        api.dispatch("POST","/api/campaigns",payload|{"inviter_xp":5},42)
+        assert False,"campaign XP must remain locked until canonical ledger migration"
+    except Exception as exc:
+        from ecosystem_http import HttpError
+        assert isinstance(exc,HttpError) and exc.status==409
+        assert "ledger migration" in str(exc)
 
     status,created=api.dispatch("POST","/api/campaigns",payload,42)
     assert status==201
