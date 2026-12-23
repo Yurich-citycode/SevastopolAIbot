@@ -43,6 +43,8 @@ class FakeBot:
     def save_state(self): self.saved+=1; return True
     def route_store(self): return self.route_db
     def forget_user(self, uid):
+        if self.route_db is not None:
+            self.route_db.forget_user(uid)
         passport=self.PASSPORTS.get(int(uid))
         if passport is None: return "none"
         if passport.get("member_plan"):
