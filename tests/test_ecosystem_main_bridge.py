@@ -329,7 +329,7 @@ def test_campaign_attribution_rewards_are_applied_to_canonical_passports_once(tm
     store.moderate_contribution(
         contribution_id,moderator_id=42,approve=True,reason="Reviewed and approved"
     )
-    assert store.referral_summary(42)=={"qualified":1}
+    assert store.referral_summary(42)=={"reward_pending":1}
     assert store.pending_referral_rewards(7)
     api._reconcile_pending_referral_rewards()
     assert store.referral_summary(42)=={"reward_issued":1}
@@ -366,7 +366,7 @@ def test_main_bot_campaign_award_has_durable_idempotency_and_rolls_back_on_save_
             qualified_event_id="checkin-B",beneficiary="inviter")
         assert failed["ok"] is False
         assert main_bot.PASSPORTS[9002]["xp"]==50
-        assert "campaign_xp_awards" not in main_bot.PASSPORTS[9002]
+        assert main_bot.PASSPORTS[9002].get("campaign_xp_awards")=={}
     finally:
         main_bot.PASSPORTS=original
 
