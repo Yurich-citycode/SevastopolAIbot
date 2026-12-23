@@ -188,16 +188,20 @@ restore_docker() {
 
 if [[ "$MODE" == systemd ]]; then
   backup_code || die "could not make code backup"
-  if [[ -d /var/lib/sevastopol-ai-bot ]]; then
-    touch "$BACKUP_DIR/data.present"
-    tar -czf "$BACKUP_DIR/data.tar.gz" -C /var/lib/sevastopol-ai-bot . || die "could not back up bot state"
-    chmod 600 "$BACKUP_DIR/data.tar.gz"
-  fi
   cp -p /etc/sevastopol-ai-bot.env "$BACKUP_DIR/service.env"
   chmod 600 "$BACKUP_DIR/service.env"
   if [[ -x "$APP_DIR/.venv/bin/pip" ]]; then
     "$APP_DIR/.venv/bin/pip" freeze > "$BACKUP_DIR/pip-freeze.txt" || die "could not record installed packages"
     chmod 600 "$BACKUP_DIR/pip-freeze.txt"
+  fi
+  systemctl stop sevastopol-ai-bot || die "could not stop bot for a consistent data backup"
+  if [[ -d /var/lib/sevastopol-ai-bot ]]; then
+    touch "$BACKUP_DIR/data.present"
+    if ! tar -czf "$BACKUP_DIR/data.tar.gz" -C /var/lib/sevastopol-ai-bot .; then
+      systemctl start sevastopol-ai-bot >/dev/null 2>&1 || true
+      die "could not back up bot state; service was started again"
+    fi
+    chmod 600 "$BACKUP_DIR/data.tar.gz"
   fi
   info "Applying the official systemd installer"
   if ! (cd "$SOURCE_DIR" && bash ./install.sh); then
@@ -210,6 +214,7 @@ if [[ "$MODE" == systemd ]]; then
     restore_systemd
     die "update rolled back; protected backup: $BACKUP_DIR"
   fi
+
 else
   OLD_COMMIT="$(git -C "$APP_DIR" rev-parse HEAD)"
   printf '%s\n' "$OLD_COMMIT" > "$BACKUP_DIR/previous-commit.txt"
