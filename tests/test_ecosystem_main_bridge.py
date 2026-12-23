@@ -41,6 +41,22 @@ class FakeBot:
     def calculate_level(self, xp): return xp//200
     def get_rank(self, xp): return "Main rank" if xp>=400 else "Guest"
     def save_state(self): self.saved+=1; return True
+    def award_campaign_xp(self,user_id,amount,*,campaign_id,qualified_event_id,beneficiary):
+        passport=self.PASSPORTS.get(int(user_id))
+        if not passport:
+            return {"ok":False,"reason":"passport_missing"}
+        key=hashlib.sha256(f"{campaign_id}:{qualified_event_id}:{beneficiary}".encode()).hexdigest()
+        awards=passport.setdefault("campaign_xp_awards",{})
+        if key in awards:
+            return {"ok":True,"applied":False,"duplicate":True,"amount":awards[key]["amount"]}
+        awards[key]={"campaign_id":campaign_id,"qualified_event_id":qualified_event_id,
+                     "beneficiary":beneficiary,"amount":int(amount)}
+        passport["xp"]=int(passport.get("xp") or 0)+int(amount)
+        passport.setdefault("xp_log",[]).append({"action":"QUALIFIED_REFERRAL_"+beneficiary.upper(),
+            "amount":int(amount),"actor":"campaign","meta":{"campaign_id":campaign_id,
+            "qualified_event_id":qualified_event_id,"idempotency_key":key}})
+        self.save_state()
+        return {"ok":True,"applied":True,"duplicate":False,"amount":int(amount)}
     def route_store(self): return self.route_db
     def forget_user(self, uid):
         if self.route_db is not None:
@@ -284,7 +300,7 @@ def test_venue_branch_and_privilege_workflows_are_scoped_and_unpublished(tmp_pat
         denied_publish=True
     assert denied_publish
 
-def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main_xp(tmp_path):
+def test_campaign_attribution_rewards_are_applied_to_canonical_passports_once(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
     store.bootstrap_owner(42,"x"*40)
@@ -293,28 +309,18 @@ def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main
     payload={
         "kind":"general","scope_type":"global",
         "starts_at":"2026-01-01T00:00:00Z","ends_at":"2099-01-01T00:00:00Z",
-        "qualification_event":"approved_contribution","inviter_xp":0,"invitee_xp":0,
+        "qualification_event":"approved_contribution","inviter_xp":5,"invitee_xp":7,
     }
-    try:
-        api.dispatch("POST","/api/campaigns",payload|{"inviter_xp":5},42)
-        assert False,"campaign XP must remain locked until canonical ledger migration"
-    except Exception as exc:
-        from ecosystem_http import HttpError
-        assert isinstance(exc,HttpError) and exc.status==409
-        assert "ledger migration" in str(exc)
-
     status,created=api.dispatch("POST","/api/campaigns",payload,42)
     assert status==201
     assert created["deep_link"].endswith("?start=camp_"+created["code"])
 
-    # This first request creates the invitee in both the canonical bot and
-    # auxiliary workflow store before the signed/deep-link attribution.
     api.dispatch("GET","/api/me",{},7)
     status,attributed=api.dispatch("POST","/api/referrals/attribute",{"code":created["code"]},7)
     assert status==200 and attributed["attributed"] is True
     assert store.referral_summary(42)=={"bot_started":1}
-    assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
-    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10  # canonical bot passport creation only
+    assert bot.PASSPORTS[42]["xp"]==480
+    assert bot.PASSPORTS[7]["xp"]==10
 
     store.add_catalog_entity("location","loc-campaign","Harbour",actor_id=42,status="published")
     contribution_id=store.create_contribution(
@@ -324,8 +330,45 @@ def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main
         contribution_id,moderator_id=42,approve=True,reason="Reviewed and approved"
     )
     assert store.referral_summary(42)=={"qualified":1}
+    assert store.pending_referral_rewards(7)
+    api._reconcile_pending_referral_rewards()
+    assert store.referral_summary(42)=={"reward_issued":1}
+    assert bot.PASSPORTS[42]["xp"]==485
+    assert bot.PASSPORTS[7]["xp"]==17
+    # Reconciliation after a duplicate request/restart never pays twice.
+    api._reconcile_pending_referral_rewards()
+    assert bot.PASSPORTS[42]["xp"]==485
+    assert bot.PASSPORTS[7]["xp"]==17
+    assert store.pending_referral_rewards(7)==[]
+    # Auxiliary XP projection is deliberately unchanged.
     assert store.get_passport(42,viewer_id=42)["xp_balance"]==480
-    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10  # no campaign XP was added
+    assert store.get_passport(7,viewer_id=7)["xp_balance"]==10
+
+
+def test_main_bot_campaign_award_has_durable_idempotency_and_rolls_back_on_save_failure(monkeypatch):
+    original=main_bot.PASSPORTS
+    try:
+        main_bot.PASSPORTS={9001:{"passport_id":"CC-009001","name":"Campaign test","xp":100,"xp_log":[]}}
+        monkeypatch.setattr(main_bot,"save_state",lambda:True)
+        monkeypatch.setattr(main_bot,"maybe_unlock_citycode_grant",lambda uid:False)
+        first=main_bot.award_campaign_xp(9001,25,campaign_id="camp-A",
+            qualified_event_id="checkin-A",beneficiary="invitee")
+        second=main_bot.award_campaign_xp(9001,25,campaign_id="camp-A",
+            qualified_event_id="checkin-A",beneficiary="invitee")
+        assert first["applied"] is True
+        assert second["duplicate"] is True
+        assert main_bot.PASSPORTS[9001]["xp"]==125
+        assert len(main_bot.PASSPORTS[9001]["xp_log"])==1
+
+        main_bot.PASSPORTS[9002]={"passport_id":"CC-009002","name":"Rollback test","xp":50,"xp_log":[]}
+        monkeypatch.setattr(main_bot,"save_state",lambda:False)
+        failed=main_bot.award_campaign_xp(9002,10,campaign_id="camp-B",
+            qualified_event_id="checkin-B",beneficiary="inviter")
+        assert failed["ok"] is False
+        assert main_bot.PASSPORTS[9002]["xp"]==50
+        assert "campaign_xp_awards" not in main_bot.PASSPORTS[9002]
+    finally:
+        main_bot.PASSPORTS=original
 
 
 def test_campaign_start_payload_does_not_trigger_legacy_join_referral():
