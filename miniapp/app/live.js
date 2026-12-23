@@ -189,9 +189,20 @@
     <section class="live-panel"><h2>Заведения на проверке</h2>${(d.venueQueue?.venues||[]).map(v=>`<article class="live-event"><div><b>${esc(v.title)}</b><small>${esc(v.venue_id)} · владелец ${esc(v.owner_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-venue" data-kind="venue" data-id="${esc(v.venue_id)}" data-approve="1">Проверить и опубликовать</button><button class="live-button secondary" data-action="review-venue" data-kind="venue" data-id="${esc(v.venue_id)}" data-approve="0">В архив</button></div></article>`).join('')||empty('Черновиков заведений нет.')}
     <h2>Филиалы на проверке</h2>${(d.venueQueue?.branches||[]).map(b=>`<article class="live-event"><div><b>${esc(b.title)}</b><small>${esc(b.address)} · ${esc(b.branch_id)} · ${esc(b.venue_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-venue" data-kind="branch" data-id="${esc(b.branch_id)}" data-approve="1">Опубликовать</button><button class="live-button secondary" data-action="review-venue" data-kind="branch" data-id="${esc(b.branch_id)}" data-approve="0">В архив</button></div></article>`).join('')||empty('Черновиков филиалов нет.')}</section>
     <section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section>
-    <section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>`);}
+    <section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>
+    <section class="live-panel"><h2>Роли и доступы</h2>
+      <label>Telegram ID пользователя<input id="role-subject-id" type="number" min="1" placeholder="Например, 123456789"></label>
+      <label>Роль<select id="role-name"><option value="contributor">Contributor</option><option value="verified_creator">Verified creator</option><option value="campaign_partner">Campaign partner</option><option value="organizer">Organizer</option><option value="venue_manager">Venue manager</option><option value="partner_manager">Partner manager</option><option value="moderator">Moderator</option></select></label>
+      <label>Область доступа<select id="role-scope-type"><option value="global">Глобальная</option><option value="venue">Заведение</option><option value="venue_branch">Филиал</option><option value="event">Событие</option><option value="location">Локация</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option></select></label>
+      <label>ID области (пусто только для глобальной роли)<input id="role-scope-id" maxlength="128"></label>
+      <label>Права через запятую<input id="role-permissions" maxlength="500" value="view,create" placeholder="view,create,edit"></label>
+      <label>Срок действия (необязательно)<input id="role-expires" type="datetime-local"></label>
+      <label>Причина назначения<input id="role-reason" maxlength="500" placeholder="Основание и зона ответственности"></label>
+      <button class="live-button" data-action="grant-role">Назначить роль</button>
+      <h3>Активные роли в доступной области</h3>
+      ${(d.roles||[]).map(r=>`<article class="live-event"><div><b>${esc(r.role)} · ${esc(r.display_name||r.username||r.telegram_id)}</b><small>${esc(r.scope_type)}:${esc(r.scope_id||'global')} · ${esc(r.permissions.join(', '))}</small><small>${esc(r.reason||'')} · срок: ${esc(r.expires_at||'без срока')}</small></div><button class="live-button secondary" data-action="revoke-role" data-id="${esc(r.grant_id)}">Отозвать</button></article>`).join('')||empty('Нет активных ролей в доступной области.')}</section>`);}
   async function loadPageData(page){
-    const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:async()=>{const [w,p]=await Promise.all([api('/api/workspace'),api('/api/perks')]);const events=(w.workspace||[]).filter(x=>x.event_id);const pairs=await Promise.all(events.map(async e=>{try{const [requested,registered]=await Promise.all([api('/api/events/'+encodeURIComponent(e.event_id)+'/registrations'),api('/api/events/'+encodeURIComponent(e.event_id)+'/attendees')]);return[e.event_id,{requested:requested.registrations||[],registered:registered.registrations||[]}];}catch(_){return[e.event_id,{requested:[],registered:[]}];}}));return{...w,perks:p.perks||[],eventOps:Object.fromEntries(pairs)};},admin:async()=>{const [summary,contributions,applications,venueQueue]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{}),api('/api/admin/venues/queue')]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications,venueQueue};}};
+    const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:async()=>{const [w,p]=await Promise.all([api('/api/workspace'),api('/api/perks')]);const events=(w.workspace||[]).filter(x=>x.event_id);const pairs=await Promise.all(events.map(async e=>{try{const [requested,registered]=await Promise.all([api('/api/events/'+encodeURIComponent(e.event_id)+'/registrations'),api('/api/events/'+encodeURIComponent(e.event_id)+'/attendees')]);return[e.event_id,{requested:requested.registrations||[],registered:registered.registrations||[]}];}catch(_){return[e.event_id,{requested:[],registered:[]}];}}));return{...w,perks:p.perks||[],eventOps:Object.fromEntries(pairs)};},admin:async()=>{const [summary,contributions,applications,venueQueue,roles]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{}),api('/api/admin/venues/queue'),api('/api/admin/roles')]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications,venueQueue,roles:roles.roles||[]};}};
     if(!calls[page])return;
     state.extra[page]=null;render();
     try{state.extra[page]=await calls[page]();}catch(e){state.extra[page]={error:e.message};}
@@ -366,6 +377,24 @@
       }
       if(action==='moderate'){
         await api('/api/admin/contributions/decision',{contribution_id:element.dataset.id,approve:element.dataset.approve==='1',reason:'Решение из Mini App'});toast('Решение сохранено');await loadPageData('admin');return;
+      }
+      if(action==='grant-role'){
+        const subjectId=Number(document.getElementById('role-subject-id').value);
+        const scopeType=document.getElementById('role-scope-type').value;
+        const scopeId=document.getElementById('role-scope-id').value.trim();
+        const permissions=document.getElementById('role-permissions').value.split(',').map(x=>x.trim()).filter(Boolean);
+        const reason=document.getElementById('role-reason').value.trim();
+        const expiry=document.getElementById('role-expires').value;
+        if(!Number.isSafeInteger(subjectId)||subjectId<=0)throw new Error('Укажи корректный Telegram ID.');
+        if(scopeType!=='global'&&!scopeId)throw new Error('Для scoped-роли нужен ID области.');
+        if(!permissions.length||!reason)throw new Error('Укажи права и причину назначения.');
+        await api('/api/admin/roles/grant',{subject_id:subjectId,role:document.getElementById('role-name').value,
+          scope_type:scopeType,scope_id:scopeId,permissions,expires_at:expiry?new Date(expiry).toISOString():null,reason});
+        toast('Роль назначена');await loadPageData('admin');return;
+      }
+      if(action==='revoke-role'){
+        await api('/api/admin/roles/revoke',{grant_id:element.dataset.id,reason:'Отзыв из панели администратора'});
+        toast('Роль отозвана');await loadPageData('admin');return;
       }
       if(action==='review-venue'){
         const approved=element.dataset.approve==='1';
