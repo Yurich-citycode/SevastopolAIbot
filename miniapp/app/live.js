@@ -114,6 +114,7 @@
   function perksView(){return extraView('perks','Привилегии','CITY CODE · УСЛОВИЯ',d=>`<section class="live-panel">${d.perks.length?d.perks.map(p=>`<article class="live-event"><div><b>${esc(p.title)}</b><small>${esc(p.partner_title)} · ${esc(p.benefit_value)} · до ${esc(date(p.ends_at))}</small></div><span class="live-chip">${esc(p.benefit_type)}</span></article>`).join(''):empty('Активных привилегий пока нет. Активировать выгоду может только подтверждённый сотрудник филиала.')}</section>`);}
   function growthView(){
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
+    const canReward=(state.me?.roles||[]).some(r=>(r.permissions||[]).includes('issue_reward'));
     const kinds=[];
     if(roles.has('verified_creator')||roles.has('campaign_partner')||roles.has('owner')||roles.has('admin'))kinds.push(['creator','Авторская']);
     if(roles.has('partner_manager')||roles.has('venue_manager')||roles.has('owner')||roles.has('admin'))kinds.push(['partner','Партнёрская']);
@@ -126,7 +127,8 @@
       <label>Начало (местное время)<input id="campaign-start" type="datetime-local"></label>
       <label>Окончание (местное время)<input id="campaign-end" type="datetime-local"></label>
       <label>Что засчитывается<select id="campaign-qualification"><option value="geo_checkin">Подтверждённый гео-чек-ин</option><option value="event_attended">Подтверждённое посещение события</option><option value="approved_contribution">Одобренный вклад</option></select></label>
-      <p class="live-muted">Привязка приглашения и проверка действия уже работают. XP-награды пока выключены: основной баланс паспорта остаётся в действующем хранилище бота, и их нельзя начислять из отдельной базы до завершения сверки и миграции.</p>
+      ${canReward?`<div class="live-row"><label>XP пригласившему<input id="campaign-inviter-xp" type="number" min="0" max="10000" value="0"></label><label>XP приглашённому<input id="campaign-invitee-xp" type="number" min="0" max="10000" value="0"></label></div>`:'<p class="live-muted">У этой роли нет права issue_reward. Кампанию можно создать без XP-наград; выдача наград требует отдельного разрешения в конкретной области.</p>'}
+      <p class="live-muted">Переход по ссылке и команда /start не дают XP. Награда начисляется только после подтверждённого действия и записывается в основной паспорт каждого участника.</p>
       <label>Лимит приглашений (необязательно)<input id="campaign-max-uses" type="number" min="1" placeholder="Без лимита"></label>
       <button class="live-button" data-action="create-campaign" ${kinds.length?'':'disabled'}>Создать кампанию</button>
       <p class="live-muted">Сам переход по ссылке и команда /start не дают XP. Атрибуция фиксируется отдельно, награда возможна только после выбранного подтверждённого действия.</p>
@@ -367,10 +369,16 @@
         const scopeId=document.getElementById('campaign-scope-id').value.trim();
         if(scopeType!=='global'&&!scopeId)throw new Error('Для ограниченной кампании нужен ID области.');
         const maxUses=document.getElementById('campaign-max-uses').value;
+        const inviterInput=document.getElementById('campaign-inviter-xp');
+        const inviteeInput=document.getElementById('campaign-invitee-xp');
+        const inviterXp=inviterInput?Number(inviterInput.value||0):0;
+        const inviteeXp=inviteeInput?Number(inviteeInput.value||0):0;
+        if(!Number.isInteger(inviterXp)||!Number.isInteger(inviteeXp)||inviterXp<0||inviteeXp<0||inviterXp>10000||inviteeXp>10000)
+          throw new Error('XP-награда должна быть целым числом от 0 до 10 000.');
         const payload={kind:document.getElementById('campaign-kind').value,scope_type:scopeType,scope_id:scopeId,
           starts_at:new Date(localStart).toISOString(),ends_at:new Date(localEnd).toISOString(),
           qualification_event:document.getElementById('campaign-qualification').value,
-          inviter_xp:0,invitee_xp:0,max_uses:maxUses?Number(maxUses):null};
+          inviter_xp:inviterXp,invitee_xp:inviteeXp,max_uses:maxUses?Number(maxUses):null};
         state.createdCampaign=await api('/api/campaigns',payload);
         toast('Кампания создана. Ссылка готова.');await loadPageData('growth');return;
       }
