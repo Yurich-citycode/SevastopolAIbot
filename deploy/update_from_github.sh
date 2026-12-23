@@ -142,8 +142,7 @@ if [[ "$MODE" == systemd ]]; then
     esac
   done
 fi
-fi
-MINIAPP_HTTP_PORT="$(grep -m1 "^MINIAPP_HTTP_PORT=" "$SERVICE_ENV_FILE" | cut -d= -f2- | tr -d \"\r\" || true)"
+MINIAPP_HTTP_PORT="$(grep -m1 '^MINIAPP_HTTP_PORT=' "$SERVICE_ENV_FILE" | cut -d= -f2- || true)"
 MINIAPP_HTTP_PORT="${MINIAPP_HTTP_PORT:-8787}"
 [[ "$MINIAPP_HTTP_PORT" =~ ^[0-9]{1,5}$ ]] || die "MINIAPP_HTTP_PORT must be a TCP port number"
 (( 10#$MINIAPP_HTTP_PORT >= 1 && 10#$MINIAPP_HTTP_PORT <= 65535 )) || die "MINIAPP_HTTP_PORT is outside the TCP port range"
