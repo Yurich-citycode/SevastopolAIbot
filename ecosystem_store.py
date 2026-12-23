@@ -450,11 +450,21 @@ class EcosystemStore:
                 if entity_type=="event":
                     db.execute("UPDATE event_registrations SET status='attended',updated_at=?,checkin_id=? WHERE event_id=? AND telegram_id=? AND status='registered'",
                                (now,checkin_id,entity_id,int(telegram_id)))
-                    self._qualify_referral_in_transaction(db,int(telegram_id),
-                        qualified_event_id=checkin_id,event_type="event_attended")
+                    self._qualify_referral_in_transaction(
+                        db,int(telegram_id),qualified_event_id=checkin_id,event_type="event_attended",
+                        entity_type=entity_type,entity_id=entity_id
+                    )
                 else:
-                    self._qualify_referral_in_transaction(db,int(telegram_id),
-                        qualified_event_id=checkin_id,event_type="geo_checkin")
+                    parent_scope_type="";parent_scope_id=""
+                    if entity_type=="venue_branch":
+                        venue=db.execute("SELECT venue_id FROM venue_branches WHERE branch_id=?",(entity_id,)).fetchone()
+                        if venue:
+                            parent_scope_type="venue";parent_scope_id=str(venue["venue_id"])
+                    self._qualify_referral_in_transaction(
+                        db,int(telegram_id),qualified_event_id=checkin_id,event_type="geo_checkin",
+                        entity_type=entity_type,entity_id=entity_id,
+                        parent_scope_type=parent_scope_type,parent_scope_id=parent_scope_id
+                    )
                 amount=int(geo["xp_reward"] if xp_reward is None else xp_reward)
                 self._award_xp(db,int(telegram_id),source_event_id=f"checkin:{checkin_id}",
                     idempotency_key=f"checkin:{checkin_id}",event_type="geo_checkin",entity_type=entity_type,
@@ -502,9 +512,17 @@ class EcosystemStore:
                                    {"delta":int(amount)},reason)
             db.commit(); return issued
 
-    def _qualify_referral_in_transaction(self, db, invitee_id: int, *, qualified_event_id: str, event_type: str) -> bool:
+    def _qualify_referral_in_transaction(self, db, invitee_id: int, *, qualified_event_id: str,
+                                          event_type: str, entity_type: str, entity_id: str,
+                                          parent_scope_type="", parent_scope_id="") -> bool:
         row=db.execute("SELECT a.*,c.qualification_event,c.inviter_xp,c.invitee_xp,c.campaign_id,c.scope_type,c.scope_id FROM referral_attributions a JOIN campaigns c USING(campaign_id) WHERE a.invitee_id=?",(int(invitee_id),)).fetchone()
         if not row or row["status"] in {"qualified","reward_pending","reward_issued","rejected"} or row["qualification_event"]!=event_type:
+            return False
+        scope_type=str(row["scope_type"]);scope_id=str(row["scope_id"])
+        matches=(scope_type=="global"
+            or (scope_type==str(entity_type) and scope_id==str(entity_id))
+            or (parent_scope_type and scope_type==str(parent_scope_type) and scope_id==str(parent_scope_id)))
+        if not matches:
             return False
         src=f"referral:{row['campaign_id']}:{invitee_id}:{qualified_event_id}"
         db.execute("UPDATE referral_attributions SET status='qualified',qualified_event_id=?,qualified_at=?,inviter_reward_source=?,invitee_reward_source=? WHERE invitee_id=?",
@@ -564,8 +582,17 @@ class EcosystemStore:
                     entity_type=row["entity_type"],entity_id=row["entity_id"],amount=int(xp_reward),
                     metadata={"moderator_id":moderator_id,"type":row["contribution_type"]})
             if approve:
-                self._qualify_referral_in_transaction(db,int(row["telegram_id"]),
-                    qualified_event_id=contribution_id,event_type="approved_contribution")
+                parent_scope_type="";parent_scope_id=""
+                if row["entity_type"]=="venue_branch":
+                    venue=db.execute("SELECT venue_id FROM venue_branches WHERE branch_id=?",(row["entity_id"],)).fetchone()
+                    if venue:
+                        parent_scope_type="venue";parent_scope_id=str(venue["venue_id"])
+                self._qualify_referral_in_transaction(
+                    db,int(row["telegram_id"]),qualified_event_id=contribution_id,
+                    event_type="approved_contribution",entity_type=row["entity_type"],
+                    entity_id=row["entity_id"],parent_scope_type=parent_scope_type,
+                    parent_scope_id=parent_scope_id
+                )
             db.commit()
             return dict(row)|{"moderation_status":state,"public":bool(public),"moderator_id":int(moderator_id),"moderated_at":now}
 
@@ -658,16 +685,28 @@ class EcosystemStore:
     def qualify_referral(self, invitee_id: int, *, qualified_event_id: str, event_type: str):
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            evidence=db.execute("SELECT entity_type FROM checkins WHERE checkin_id=? AND telegram_id=? AND status='accepted'",
+            evidence=db.execute("SELECT entity_type,entity_id,source_ref FROM checkins WHERE checkin_id=? AND telegram_id=? AND status='accepted'",
                                 (qualified_event_id,int(invitee_id))).fetchone()
-            contribution=db.execute("SELECT 1 FROM contributions WHERE contribution_id=? AND telegram_id=? AND moderation_status='approved'",
+            contribution=db.execute("SELECT entity_type,entity_id FROM contributions WHERE contribution_id=? AND telegram_id=? AND moderation_status='approved'",
                                      (qualified_event_id,int(invitee_id))).fetchone()
             expected=("approved_contribution" if contribution else
                       ("event_attended" if evidence and evidence["entity_type"]=="event" else "geo_checkin"))
             if (not evidence and not contribution) or event_type!=expected:
                 db.rollback(); return False
-            qualified=self._qualify_referral_in_transaction(db,int(invitee_id),
-                qualified_event_id=qualified_event_id,event_type=event_type)
+            evidence_entity_type=(evidence["entity_type"] if evidence else contribution["entity_type"])
+            evidence_entity_id=(evidence["entity_id"] if evidence else contribution["entity_id"])
+            parent_scope_type="";parent_scope_id=""
+            if evidence and evidence["entity_type"]=="route_point":
+                parent_scope_type="route";parent_scope_id=str(evidence["source_ref"] or "")
+            elif evidence_entity_type=="venue_branch":
+                venue=db.execute("SELECT venue_id FROM venue_branches WHERE branch_id=?",(evidence_entity_id,)).fetchone()
+                if venue:
+                    parent_scope_type="venue";parent_scope_id=str(venue["venue_id"])
+            qualified=self._qualify_referral_in_transaction(
+                db,int(invitee_id),qualified_event_id=qualified_event_id,event_type=event_type,
+                entity_type=evidence_entity_type,entity_id=evidence_entity_id,
+                parent_scope_type=parent_scope_type,parent_scope_id=parent_scope_id
+            )
             db.commit(); return qualified
 
     def create_event(self, *, event_id: str, organizer_id: int, type: str, title: str,
@@ -820,7 +859,8 @@ class EcosystemStore:
                 (now,now_id,event_id,int(telegram_id))
             )
             self._qualify_referral_in_transaction(
-                db,int(telegram_id),qualified_event_id=now_id,event_type="event_attended"
+                db,int(telegram_id),qualified_event_id=now_id,event_type="event_attended",
+                entity_type="event",entity_id=event_id
             )
             self._audit(db,actor_id,"event.attendance_manual","event",event_id,
                         {"telegram_id":telegram_id,"status":"registered"},
