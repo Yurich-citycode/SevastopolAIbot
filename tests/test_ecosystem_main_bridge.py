@@ -43,6 +43,56 @@ class FakeBot:
 
 
 
+
+def test_venue_branch_and_privilege_workflows_are_scoped_and_unpublished(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+
+    status,venue=api.dispatch("POST","/api/venues",{"title":"Test Coffee"},42)
+    assert status==201 and venue["status"]=="draft"
+    owner_roles=store.user_roles(42)
+    scoped=next(r for r in owner_roles if r["role"]=="venue_manager")
+    assert scoped["scope_type"]=="venue" and scoped["scope_id"]==venue["venue_id"]
+    assert "manage_privileges" in scoped["permissions"]
+    assert "publish" not in scoped["permissions"]
+
+    status,branch=api.dispatch("POST","/api/venues/branches",{
+        "venue_id":venue["venue_id"],"title":"Main branch","address":"Sevastopol",
+        "latitude":44.6,"longitude":33.5,
+    },42)
+    assert status==201 and branch["status"]=="draft"
+
+    status,perk=api.dispatch("POST","/api/venues/privileges",{
+        "venue_id":venue["venue_id"],"title":"Member discount","benefit_type":"percent",
+        "benefit_value":"5%","starts_at":"2026-01-01T00:00:00Z",
+        "ends_at":"2099-01-01T00:00:00Z","branch_ids":[branch["branch_id"]],
+    },42)
+    assert status==201
+
+    status,workspace=api.dispatch("GET","/api/workspace",{},42)
+    venue_row=next(v for v in workspace["workspace"] if v.get("venue_id")==venue["venue_id"])
+    assert venue_row["branches"][0]["branch_id"]==branch["branch_id"]
+
+    denied=False
+    try:
+        api.dispatch("POST","/api/venues/branches",{
+            "venue_id":venue["venue_id"],"title":"Foreign branch"
+        },7)
+    except Exception as exc:
+        denied=isinstance(exc,PermissionError)
+    assert denied
+
+    denied_publish=False
+    try:
+        store.create_branch(
+            "branch-published","venue-published","Must remain reviewed",actor_id=42,
+            status="published"
+        )
+    except PermissionError:
+        denied_publish=True
+    assert denied_publish
+
 def test_campaign_attribution_waits_for_verified_action_and_does_not_mutate_main_xp(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
