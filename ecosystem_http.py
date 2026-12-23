@@ -175,6 +175,12 @@ class EcosystemAPI:
             return 200, {"ok":True, **self.store.user_activity(uid,viewer_id=uid)}
         if method == "GET" and path == "/api/events":
             return 200, {"ok":True,"events":self.store.published_events(uid)}
+        if method == "GET" and path.startswith("/api/events/") and path.endswith("/registrations"):
+            event_id=path[len("/api/events/"):-len("/registrations")].strip("/")
+            if not event_id: raise HttpError(400,"event_id is required")
+            return 200,{"ok":True,"registrations":self.store.event_registrations(
+                event_id,viewer_id=uid,status="requested"
+            )}
         if method == "GET" and path == "/api/partners":
             return 200,{"ok":True,"partners":self.store.public_venues()}
         if method == "GET" and path == "/api/perks":
@@ -269,6 +275,36 @@ class EcosystemAPI:
             action=str(body.get("action") or "register")
             result=self.store.register_event(event_id,uid,actor_id=uid,action=action)
             return 200,result
+        if path == "/api/events/registration/decision":
+            event_id=str(body.get("event_id") or "").strip()
+            try: subject_id=int(body.get("telegram_id"))
+            except (TypeError,ValueError) as exc: raise HttpError(400,"telegram_id must be an integer") from exc
+            approve=body.get("approve") is True
+            changed=self.store.decide_event_registration(
+                event_id,subject_id,actor_id=uid,approve=approve,
+                reason=str(body.get("reason") or "")[:500]
+            )
+            return 200,{"ok":True,"changed":changed,"status":"registered" if approve else "cancelled"}
+        if path == "/api/events/attendance/manual":
+            event_id=str(body.get("event_id") or "").strip()
+            try: subject_id=int(body.get("telegram_id"))
+            except (TypeError,ValueError) as exc: raise HttpError(400,"telegram_id must be an integer") from exc
+            changed=self.store.manual_event_attendance(
+                event_id,subject_id,actor_id=uid,
+                reason=str(body.get("reason") or "Manual organizer confirmation")[:500]
+            )
+            if not changed: raise HttpError(409,"The participant is not registered or has already been processed")
+            return 200,{"ok":True,"attended":True}
+        if path == "/api/events/no-show":
+            event_id=str(body.get("event_id") or "").strip()
+            try: subject_id=int(body.get("telegram_id"))
+            except (TypeError,ValueError) as exc: raise HttpError(400,"telegram_id must be an integer") from exc
+            changed=self.store.mark_no_show(
+                event_id,subject_id,actor_id=uid,
+                reason=str(body.get("reason") or "No-show marked by organizer")[:500]
+            )
+            if not changed: raise HttpError(409,"The participant is not registered or has already been processed")
+            return 200,{"ok":True,"no_show":True}
         if path == "/api/contributions":
             consent=body.get("consent_public",False)
             if not isinstance(consent,bool): raise HttpError(400,"consent_public must be boolean")
