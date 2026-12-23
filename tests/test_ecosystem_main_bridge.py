@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from ecosystem_http import Handler, MainBotAPI, create_server
+from ecosystem_http import Handler, HttpError, MainBotAPI, create_server
 from ecosystem_store import EcosystemStore
 from route_store import RouteStore
 import sevastopolaibot as main_bot
@@ -558,8 +558,8 @@ def test_personal_erasure_requires_confirmation_and_preserves_only_member_accoun
     try:
         api.dispatch("POST","/api/me/forget",{},42)
         assert False,"erasure must require the explicit DELETE confirmation"
-    except Exception as exc:
-        assert isinstance(exc,Exception) and "DELETE" in str(exc)
+    except HttpError as exc:
+        assert exc.status==400 and "DELETE" in str(exc)
     status,result=api.dispatch("POST","/api/me/forget",{"confirm":"DELETE"},42)
     assert status==200 and result["status"]=="anonymized"
     assert bot.PASSPORTS[42]["name"]=="Удалён"
@@ -570,7 +570,7 @@ def test_personal_erasure_requires_confirmation_and_preserves_only_member_accoun
         assert user["is_active"]==0 and user["username"]==""
         assert passport["xp_balance"]==0
         assert passport["citycode_plan"]=="basic"
-        assert passport["member_until"]=="2099-01-01"
+        assert passport["member_until"]=="2099-01-01T00:00:00"
         assert db.execute("SELECT count(*) FROM roles WHERE telegram_id=42").fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM xp_ledger WHERE telegram_id=42").fetchone()[0]==0
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
