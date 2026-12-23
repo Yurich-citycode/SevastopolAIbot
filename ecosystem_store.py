@@ -709,6 +709,41 @@ class EcosystemStore:
             )
             db.commit(); return qualified
 
+    def record_route_evidence(self, telegram_id:int, route_id:str, point_id:str, *,
+                              source_checkin_id:str, actor_id:int) -> dict:
+        """Mirror an accepted route-store visit for scoped referral evidence.
+
+        Route XP remains canonical in the main bot/route store. This mirror only
+        records accepted, coordinate-free evidence and never issues XP.
+        """
+        if not source_checkin_id or not route_id or not point_id:
+            raise ValueError("route, point and source check-in IDs are required")
+        key="route-store:"+str(source_checkin_id)
+        now=_now(); checkin_id=_id("ci")
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM users WHERE telegram_id=? AND is_active=1",(int(telegram_id),)).fetchone():
+                db.rollback(); raise KeyError("active user not found")
+            prior=db.execute("SELECT checkin_id FROM checkins WHERE idempotency_key=?",(key,)).fetchone()
+            if prior:
+                db.rollback(); return {"checkin_id":prior["checkin_id"],"duplicate":True,"qualified":False}
+            db.execute("INSERT INTO checkins VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (checkin_id,int(telegram_id),"route_point",str(point_id),"gps",
+                 None,None,None,None,None,"accepted","accepted",now,key,str(route_id)))
+            self._analytics(db,telegram_id,"GEO_CHECKIN_SUCCESS","route_point",str(point_id),
+                source="main_route_store",result="accepted",method="gps",
+                metadata={"route_id":str(route_id),"source_checkin_id":str(source_checkin_id)})
+            qualified=self._qualify_referral_in_transaction(
+                db,int(telegram_id),qualified_event_id=checkin_id,event_type="geo_checkin",
+                entity_type="route_point",entity_id=str(point_id),
+                parent_scope_type="route",parent_scope_id=str(route_id)
+            )
+            self._audit(db,actor_id,"route.checkin_mirror","route_point",str(point_id),{},
+                {"route_id":str(route_id),"telegram_id":telegram_id,
+                 "source_checkin_id":str(source_checkin_id),"referral_qualified":bool(qualified)})
+            db.commit()
+            return {"checkin_id":checkin_id,"duplicate":False,"qualified":bool(qualified)}
+
     def create_event(self, *, event_id: str, organizer_id: int, type: str, title: str,
                      starts_at: str, ends_at: str, capacity=None, status="draft", **fields):
         if not event_id.strip() or not type.strip() or not title.strip(): raise ValueError("event ID, type and title are required")
