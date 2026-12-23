@@ -502,10 +502,11 @@ class EcosystemStore:
         src=f"referral:{row['campaign_id']}:{invitee_id}:{qualified_event_id}"
         db.execute("UPDATE referral_attributions SET status='qualified',qualified_event_id=?,qualified_at=?,inviter_reward_source=?,invitee_reward_source=? WHERE invitee_id=?",
                    (qualified_event_id,_now(),src+":inviter",src+":invitee",int(invitee_id)))
-        self._award_xp(db,row["inviter_id"],source_event_id=src+":inviter",idempotency_key=src+":inviter",event_type="qualified_referral_inviter",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["inviter_xp"]),metadata={"invitee_id":invitee_id,"qualified_event_id":qualified_event_id})
-        self._award_xp(db,int(invitee_id),source_event_id=src+":invitee",idempotency_key=src+":invitee",event_type="qualified_referral_invitee",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["invitee_xp"]),metadata={"inviter_id":row["inviter_id"],"qualified_event_id":qualified_event_id})
-        db.execute("UPDATE referral_attributions SET status='reward_issued' WHERE invitee_id=?",(int(invitee_id),))
-        self._analytics(db,invitee_id,"REFERRAL_QUALIFIED",row["scope_type"],row["scope_id"],campaign_id=row["campaign_id"],result="reward_issued",metadata={"qualified_event_id":qualified_event_id})
+        inviter_reward = self._award_xp(db,row["inviter_id"],source_event_id=src+":inviter",idempotency_key=src+":inviter",event_type="qualified_referral_inviter",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["inviter_xp"]),metadata={"invitee_id":invitee_id,"qualified_event_id":qualified_event_id})
+        invitee_reward = self._award_xp(db,int(invitee_id),source_event_id=src+":invitee",idempotency_key=src+":invitee",event_type="qualified_referral_invitee",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["invitee_xp"]),metadata={"inviter_id":row["inviter_id"],"qualified_event_id":qualified_event_id})
+        final_status = "reward_issued" if inviter_reward or invitee_reward else "qualified"
+        db.execute("UPDATE referral_attributions SET status=? WHERE invitee_id=?",(final_status,int(invitee_id)))
+        self._analytics(db,invitee_id,"REFERRAL_QUALIFIED",row["scope_type"],row["scope_id"],campaign_id=row["campaign_id"],result=final_status,metadata={"qualified_event_id":qualified_event_id})
         return True
 
     def create_contribution(self, telegram_id: int, entity_type: str, entity_id: str, kind: str, *,
