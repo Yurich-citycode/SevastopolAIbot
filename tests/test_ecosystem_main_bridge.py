@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer
 
 from ecosystem_http import Handler, MainBotAPI, create_server
 from ecosystem_store import EcosystemStore
+from route_store import RouteStore
 import sevastopolaibot as main_bot
 
 
@@ -33,12 +34,24 @@ class FakeBot:
         self.TABLE_CACHE={"События":[]}
         self.events_hub=FakeEvents()
         self.saved=0
+        self.route_db=None
     def all_owner_ids(self): return [42]
     def is_admin(self, uid): return int(uid)==42
     def is_member_active(self, uid): return True
     def calculate_level(self, xp): return xp//200
     def get_rank(self, xp): return "Main rank" if xp>=400 else "Guest"
-    def save_state(self): self.saved+=1
+    def save_state(self): self.saved+=1; return True
+    def route_store(self): return self.route_db
+    def forget_user(self, uid):
+        passport=self.PASSPORTS.get(int(uid))
+        if passport is None: return "none"
+        if passport.get("member_plan"):
+            self.PASSPORTS[int(uid)]={"passport_id":passport.get("passport_id"),
+                "name":"Удалён","member_plan":passport.get("member_plan"),
+                "member_until":passport.get("member_until"),"status":"GUEST","pd_removed_at":"2026-12-23T00:00:00"}
+            return "anonymized"
+        self.PASSPORTS.pop(int(uid),None)
+        return "deleted"
     def create_passport_if_not_exists(self,user): self.PASSPORTS[user.id]={"passport_id":"CC-new","name":user.full_name,"xp":10}
 
 
@@ -489,6 +502,73 @@ def test_main_bot_menu_exposes_miniapp_only_when_frontend_and_https_api_configur
     buttons=[button for row in main_bot.get_main_inline_kb().inline_keyboard for button in row]
     assert any(button.web_app and button.web_app.url=="https://yurich-citycode.github.io/SevastopolAIbot/" for button in buttons)
 
+
+
+def test_personal_export_includes_xp_checkins_and_durable_route_history(tmp_path):
+    bot=FakeBot()
+    route_db=RouteStore(tmp_path/"routes.sqlite3")
+    bot.route_db=route_db
+    route_db.record_checkin(
+        user_id=42,username="main-user",route_id="route-harbour",point_id="point-1",
+        method="gps",verified=True,distance_m=4,latitude=44.6,longitude=33.5,
+        xp=20,points_total=1,mandatory_point_ids=["point-1"],
+    )
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"main-user","Existing User")
+    with store._db() as db:
+        db.execute(
+            "INSERT INTO checkins(checkin_id,telegram_id,entity_type,entity_id,method,latitude,longitude,"
+            "distance_m,accuracy_m,actor_id,status,reason,occurred_at,idempotency_key,source_ref) "
+            "VALUES('personal-ci',42,'location','loc-1','gps',44.6,33.5,4,8,NULL,'accepted','accepted',"
+            "'2026-12-23T10:00:00Z','personal-ci','')"
+        )
+        db.execute(
+            "INSERT INTO xp_ledger(ledger_id,source_event_id,idempotency_key,telegram_id,event_type,"
+            "entity_type,entity_id,amount,status,occurred_at,metadata_json,reverses_ledger_id) "
+            "VALUES('xp-1','source-1','source-1',42,'geo_checkin','location','loc-1',15,'issued',"
+            "'2026-12-23T10:00:00Z','{}',NULL)"
+        )
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,result=api.dispatch("GET","/api/me/export",{},42)
+    assert status==200
+    data=result["data"]
+    assert data["xp_ledger"][0]["amount"]==15
+    assert data["checkins"][0]["latitude"]==44.6
+    assert data["checkins"][0]["longitude"]==33.5
+    assert data["route_data"]["checkins"][0]["latitude"]==44.6
+    assert data["route_data"]["progress"][0]["route_id"]=="route-harbour"
+    assert data["main_bot_passport"]["passport_id"]=="CC-000042"
+
+
+def test_personal_erasure_requires_confirmation_and_preserves_only_member_accounting(tmp_path):
+    bot=FakeBot()
+    route_db=RouteStore(tmp_path/"routes.sqlite3")
+    bot.route_db=route_db
+    route_db.record_checkin(
+        user_id=42,username="main-user",route_id="route-harbour",point_id="point-1",
+        method="gps",verified=True,distance_m=4,latitude=44.6,longitude=33.5,
+        xp=20,points_total=1,mandatory_point_ids=["point-1"],
+    )
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"main-user","Existing User")
+    store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,denied=api.dispatch("POST","/api/me/forget",{},42)
+    assert status==400 and "DELETE" in denied["error"]
+    status,result=api.dispatch("POST","/api/me/forget",{"confirm":"DELETE"},42)
+    assert status==200 and result["status"]=="anonymized"
+    assert bot.PASSPORTS[42]["name"]=="Удалён"
+    assert route_db.user_checkins(42)==[]
+    with store._db() as db:
+        user=db.execute("SELECT is_active,username FROM users WHERE telegram_id=42").fetchone()
+        passport=db.execute("SELECT xp_balance,citycode_plan,member_until FROM passports WHERE telegram_id=42").fetchone()
+        assert user["is_active"]==0 and user["username"]==""
+        assert passport["xp_balance"]==0
+        assert passport["citycode_plan"]=="basic"
+        assert passport["member_until"]=="2099-01-01"
+        assert db.execute("SELECT count(*) FROM roles WHERE telegram_id=42").fetchone()[0]==0
+        assert db.execute("SELECT count(*) FROM xp_ledger WHERE telegram_id=42").fetchone()[0]==0
+        assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
 
 def test_auxiliary_sqlite_backup_uses_online_backup_api(tmp_path):
     source=EcosystemStore(tmp_path/"ecosystem.sqlite3")
