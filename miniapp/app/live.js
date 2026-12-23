@@ -70,7 +70,18 @@
   }
   function contributionView(){
     const canPublic=state.passport&&state.passport.consent_public_content;
-    return `${header('Вклады','СООБЩЕСТВО · МОДЕРАЦИЯ')}<section class="live-panel"><h2>Предложить заметку к событию</h2><label>Событие<select id="contribution-event"><option value="">Выберите событие</option>${state.events.map(e=>`<option value="${esc(e.event_id)}">${esc(e.title)}</option>`).join('')}</select></label><label>Текст<textarea id="contribution-text" maxlength="2000" placeholder="Заметка, уточнение или наблюдение"></textarea></label><label class="live-check"><input id="contribution-public" type="checkbox" ${canPublic?'':'disabled'}> Разрешаю показать материал публично</label><button class="live-button" data-action="submit-contribution">Отправить на модерацию</button><p class="live-muted">Публикация возможна только после модерации. Без публичного согласия материал останется непубличным.</p></section><section class="live-panel"><h2>Мои материалы</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small></div><span class="live-chip">${esc(c.moderation_status)}</span></article>`).join(''):empty('Пока материалов нет.')}</section>`;
+    return `${header('Вклады','СООБЩЕСТВО · МОДЕРАЦИЯ')}
+      <section class="live-panel"><h2>Предложить изменение или материал</h2>
+        <label>Объект каталога<select id="contribution-entity-type"><option value="event">Событие</option><option value="location">Локация</option><option value="venue_branch">Филиал заведения</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option></select></label>
+        <label>ID объекта<input id="contribution-entity-id" maxlength="128" placeholder="ID из каталога; для нового предложения можно оставить пустым"></label>
+        <label>Тип материала<select id="contribution-kind"><option value="note">Заметка</option><option value="photo">Фотоматериал</option><option value="condition">Состояние / доступность</option><option value="correction">Исправление информации</option><option value="place_suggestion">Предложить новую локацию</option><option value="route_suggestion">Предложить маршрут</option></select></label>
+        <label>Текст или описание<textarea id="contribution-text" maxlength="2500" placeholder="Подробности, адрес, ориентир, уточнение или описание маршрута"></textarea></label>
+        <label>Публичная HTTPS-ссылка на фото (необязательно)<input id="contribution-photo-url" type="url" maxlength="800" placeholder="https://…"></label>
+        <label class="live-check"><input id="contribution-public" type="checkbox" ${canPublic?'':'disabled'}> Разрешаю показать материал публично после модерации</label>
+        <button class="live-button" data-action="submit-contribution">Отправить на модерацию</button>
+        <p class="live-muted">Новое место или маршрут сначала попадёт в очередь. Одобрение материала не создаёт публичную запись автоматически: редактор отдельно проверяет карточку, адрес и координаты.</p>
+      </section>
+      <section class="live-panel"><h2>Мои материалы</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_type)}:${esc(c.entity_id)}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(c.moderation_status)}</span></article>`).join(''):empty('Пока материалов нет.')}</section>`;
   }
   function settingsView(){
     if(state.eraseResult)return `${header('Запрос обработан','ПРИВАТНОСТЬ · ПОДТВЕРЖДЕНИЕ')}`+
@@ -329,8 +340,18 @@
         tg.showScanQrPopup({text:'Наведите камеру на QR-код регистрации'},async text=>{try{const r=await api('/api/checkins',{entity_type:'event',entity_id:id,method:'qr',qr_token:String(text).trim(),idempotency_key:(crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`)});toast(r.checkin.accepted?'Посещение подтверждено':`Не принято: ${r.checkin.reason}`);await refresh();}catch(err){toast(err.message);}return true;});return;
       }
       if(action==='submit-contribution'){
-        const eventId=document.getElementById('contribution-event').value,text=document.getElementById('contribution-text').value.trim();if(!eventId||!text)throw new Error('Выберите событие и заполните текст.');
-        await api('/api/contributions',{entity_type:'event',entity_id:eventId,kind:'note',text,consent_public:document.getElementById('contribution-public').checked});toast('Отправлено на модерацию');await refresh();return;
+        const entityType=document.getElementById('contribution-entity-type').value;
+        const kind=document.getElementById('contribution-kind').value;
+        const entityId=document.getElementById('contribution-entity-id').value.trim();
+        const text=document.getElementById('contribution-text').value.trim();
+        const photoUrl=document.getElementById('contribution-photo-url').value.trim();
+        if(!text&&!photoUrl)throw new Error('Добавь описание или HTTPS-ссылку на фото.');
+        if(kind==='place_suggestion'&&entityType!=='location')throw new Error('Новое место должно быть предложено в разделе локаций.');
+        if(kind==='route_suggestion'&&entityType!=='route')throw new Error('Новый маршрут должен быть предложен в разделе маршрутов.');
+        if(!['place_suggestion','route_suggestion'].includes(kind)&&!entityId)throw new Error('Укажи ID существующего объекта.');
+        await api('/api/contributions',{entity_type:entityType,entity_id:entityId,kind,text,photo_url:photoUrl,
+          consent_public:document.getElementById('contribution-public').checked});
+        toast('Материал отправлен на модерацию');await refresh();state.page='contribute';render();return;
       }
       if(action==='creator-apply'){
         const consent=document.getElementById('creator-consent').checked;if(!consent)throw new Error('Нужно явно подтвердить согласие.');
