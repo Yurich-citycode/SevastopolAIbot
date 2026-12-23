@@ -724,6 +724,8 @@ class MainBotAPI(EcosystemAPI):
             data=self.store.export_user_data(uid)
             bot_passport=self.bot_module.PASSPORTS.get(uid)
             data["main_bot_passport"]=json.loads(json.dumps(bot_passport,ensure_ascii=False)) if isinstance(bot_passport,dict) else None
+            route_db=self.bot_module.route_store()
+            data["route_data"]=route_db.export_user_data(uid) if route_db else None
             return 200,{"ok":True,"data":data}
         if method == "POST" and path == "/api/me/forget":
             if body.get("confirm")!="DELETE":
