@@ -79,6 +79,29 @@ def test_route_referral_campaign_scope_matches_route_or_point_without_coordinate
     assert store.get_passport(7,viewer_id=7)["xp_balance"]==10
 
 
+
+def test_role_directory_is_scoped_to_manage_roles_permission(tmp_path):
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    store.ensure_user(7,"manager","Scoped manager")
+    store.ensure_user(8,"other","Other user")
+    store.grant_role(
+        7,"organizer",granted_by=42,permissions=["view","manage_roles"],
+        scope_type="event",scope_id="event-A",reason="Manage roles for event A"
+    )
+    store.grant_role(
+        8,"contributor",granted_by=42,permissions=["view"],
+        scope_type="event",scope_id="event-A",reason="Contributor on event A"
+    )
+    store.grant_role(
+        8,"organizer",granted_by=42,permissions=["view"],
+        scope_type="event",scope_id="event-B",reason="Organizer on event B"
+    )
+    visible=store.managed_roles(7)
+    assert {row["scope_id"] for row in visible}=={"event-A"}
+    assert {row["telegram_id"] for row in visible}=={7,8}
+    assert len(store.managed_roles(42))>=len(visible)
+
 def test_route_point_referral_campaign_scope_does_not_match_another_point(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
