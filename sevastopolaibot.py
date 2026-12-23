@@ -1567,6 +1567,67 @@ def award_verified_xp(user, action: str, *, actor: str = "system", meta=None) ->
     return amount
 
 
+def award_campaign_xp(user_id: int, amount: int, *, campaign_id: str,
+                      qualified_event_id: str, beneficiary: str) -> dict:
+    """Apply a qualified referral reward to the canonical Passport exactly once.
+
+    The auxiliary ecosystem database stores qualification evidence only. This
+    function writes XP to the same JSON Passport used by the existing bot, with
+    a durable idempotency key so retries after a process restart cannot double-pay.
+    """
+    uid=int(user_id)
+    reward=int(amount)
+    if beneficiary not in {"inviter","invitee"}:
+        raise ValueError("beneficiary must be inviter or invitee")
+    if reward<0 or reward>10000:
+        raise ValueError("campaign XP reward must be between 0 and 10000")
+    if not str(campaign_id).strip() or not str(qualified_event_id).strip():
+        raise ValueError("campaign and qualification IDs are required")
+    if reward==0:
+        return {"ok":True,"applied":False,"duplicate":False,"amount":0}
+    passport=PASSPORTS.get(uid)
+    if not isinstance(passport,dict):
+        logger.warning("Campaign XP skipped: Passport %s does not exist",uid)
+        return {"ok":False,"reason":"passport_missing","amount":0}
+    migrate_passport(passport)
+    key_source=f"{campaign_id}:{qualified_event_id}:{beneficiary}"
+    idempotency_key=hashlib.sha256(key_source.encode("utf-8")).hexdigest()
+    awards=passport.setdefault("campaign_xp_awards",{})
+    if idempotency_key in awards:
+        return {"ok":True,"applied":False,"duplicate":True,"amount":int(awards[idempotency_key].get("amount") or reward)}
+    # Keep a reversible copy in memory if persistence fails. A successful atomic
+    # save makes the key durable before the auxiliary row is marked issued.
+    previous=json.loads(json.dumps(passport,ensure_ascii=False))
+    now=datetime.now().isoformat(timespec="seconds")
+    awards[idempotency_key]={
+        "campaign_id":str(campaign_id),
+        "qualified_event_id":str(qualified_event_id),
+        "beneficiary":beneficiary,
+        "amount":reward,
+        "created_at":now,
+    }
+    passport["xp"]=int(passport.get("xp") or 0)+reward
+    _log_xp(
+        passport,
+        "QUALIFIED_REFERRAL_"+beneficiary.upper(),
+        reward,
+        actor="campaign",
+        meta={"campaign_id":str(campaign_id),"qualified_event_id":str(qualified_event_id),
+              "idempotency_key":idempotency_key},
+    )
+    if not save_state():
+        PASSPORTS[uid]=previous
+        logger.error("Campaign XP persistence failed for Passport %s; reward remains pending",uid)
+        return {"ok":False,"reason":"passport_state_save_failed","amount":0}
+    try:
+        maybe_unlock_citycode_grant(uid)
+    except Exception:
+        logger.exception("Could not evaluate City Code grant after campaign XP for %s",uid)
+    logger.info("Campaign XP +%d (%s, campaign=%s) -> %d for %s",
+                reward,beneficiary,campaign_id,passport["xp"],uid)
+    return {"ok":True,"applied":True,"duplicate":False,"amount":reward}
+
+
 def handle_book_purchased(user_id: int) -> int:
     """Хук слоя курса. Вызовов из хаба пока нет — оставлен как точка интеграции."""
     return award_verified_xp(user_id, "BOOK_PURCHASED", actor="system")
