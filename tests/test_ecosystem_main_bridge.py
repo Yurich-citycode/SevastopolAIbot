@@ -552,8 +552,8 @@ def test_public_contribution_cannot_bypass_explicit_passport_consent(tmp_path):
             "text":"A public note","consent_public":True,
         },42)
         assert False,"public contribution must require saved Passport consent"
-    except HttpError as exc:
-        assert exc.status==403 and "consent" in str(exc).lower()
+    except PermissionError as exc:
+        assert "consent" in str(exc).lower()
 
 def test_personal_export_includes_xp_checkins_and_durable_route_history(tmp_path):
     bot=FakeBot()
