@@ -720,6 +720,19 @@ class MainBotAPI(EcosystemAPI):
         self.store.ensure_user(uid, identity.get("username",""), identity.get("display_name",""))
         if isinstance(p,dict):
             self._sync_main_passport_to_store(uid,p)
+        if method == "GET" and path == "/api/me/export":
+            data=self.store.export_user_data(uid)
+            bot_passport=self.bot_module.PASSPORTS.get(uid)
+            data["main_bot_passport"]=json.loads(json.dumps(bot_passport,ensure_ascii=False)) if isinstance(bot_passport,dict) else None
+            return 200,{"ok":True,"data":data}
+        if method == "POST" and path == "/api/me/forget":
+            if body.get("confirm")!="DELETE":
+                raise HttpError(400,"Type DELETE to confirm personal data erasure")
+            result=self.bot_module.forget_user(uid)
+            if self.bot_module.save_state() is False:
+                raise HttpError(503,"Main bot state could not be saved; contact support before retrying")
+            self.store.erase_user_data(uid,actor_id=uid,preserve_membership=(result=="anonymized"))
+            return 200,{"ok":True,"status":result,"message":"Personal data erasure processed. Historical club accounting is retained only where required."}
         if method == "GET" and path == "/api/passport/qr":
             _, user = self._main_user(uid)
             if user["membership"]=="none":
