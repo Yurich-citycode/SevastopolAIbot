@@ -50,12 +50,12 @@ def test_global_organizer_can_create_scoped_event_review_registrations_and_atten
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
     store.bootstrap_owner(42,"x"*40)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    api.dispatch("GET","/api/me",{},7)
     store.grant_role(
         7,"organizer",granted_by=42,permissions=["create"],
         scope_type="global",scope_id="",reason="Approved global event organizer"
     )
-    api=MainBotAPI(store,"123456:token",bot_module=bot)
-
     status,created=api.dispatch("POST","/api/events/create",{
         "type":"community","title":"Harbour Meeting",
         "starts_at":"2098-01-10T10:00:00Z","ends_at":"2098-01-10T12:00:00Z",
