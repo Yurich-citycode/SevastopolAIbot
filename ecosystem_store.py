@@ -138,7 +138,7 @@ class EcosystemStore:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT INTO users(telegram_id,username,display_name,created_at,updated_at) VALUES(?,?,?,?,?) "
-                       "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,updated_at=excluded.updated_at",
+                       "ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,updated_at=excluded.updated_at,is_active=1",
                        (int(telegram_id), username or "", display_name or "", now, now))
             db.execute("INSERT OR IGNORE INTO passports(passport_id,telegram_id,created_at,updated_at) VALUES(?,?,?,?)",
                        (_id("CC"), int(telegram_id), now, now))
@@ -1312,11 +1312,7 @@ class EcosystemStore:
                     "WHERE telegram_id=?",(now,uid)
                 )
             else:
-                db.execute(
-                    "UPDATE passports SET xp_balance=0,citycode_status='GUEST',citycode_plan='',member_until=NULL,"
-                    "public_profile=0,share_avatar=0,consent_geo_at=NULL,consent_public_content_at=NULL,"
-                    "consent_notifications_at=NULL,profile_json='{}',updated_at=? WHERE telegram_id=?",(now,uid)
-                )
+                db.execute("DELETE FROM passports WHERE telegram_id=?",(uid,))
             db.execute("UPDATE users SET username='',display_name='Удалённый пользователь',is_active=0,updated_at=? WHERE telegram_id=?",(now,uid))
             self._audit(db,"privacy","user.erase","user",str(uid),
                         {"status":"active"},{"status":"anonymized" if preserve_membership else "deactivated"},
