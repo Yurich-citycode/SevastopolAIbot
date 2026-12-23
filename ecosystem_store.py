@@ -1222,6 +1222,108 @@ class EcosystemStore:
                     result.append(item)
             return result
 
+    def export_user_data(self,telegram_id:int):
+        uid=int(telegram_id)
+        with self._db() as db:
+            user=db.execute("SELECT telegram_id,username,display_name,created_at,is_active FROM users WHERE telegram_id=?",(uid,)).fetchone()
+            passport=db.execute("SELECT * FROM passports WHERE telegram_id=?",(uid,)).fetchone()
+            if not user or not passport: raise KeyError("user not found")
+            roles=[dict(r) for r in db.execute(
+                "SELECT role,scope_type,scope_id,permissions_json,granted_at,expires_at,revoked_at "
+                "FROM roles WHERE telegram_id=? ORDER BY granted_at",(uid,)
+            )]
+            for role in roles:
+                role["permissions"]=json.loads(role.pop("permissions_json") or "[]")
+            checkins=[dict(r) for r in db.execute(
+                "SELECT checkin_id,entity_type,entity_id,method,status,reason,occurred_at,source_ref "
+                "FROM checkins WHERE telegram_id=? ORDER BY occurred_at",(uid,)
+            )]
+            contributions=[dict(r) for r in db.execute(
+                "SELECT contribution_id,entity_type,entity_id,contribution_type,text_content,"
+                "consent_public,moderation_status,created_at,moderated_at,moderation_reason "
+                "FROM contributions WHERE telegram_id=? ORDER BY created_at",(uid,)
+            )]
+            registrations=[dict(r) for r in db.execute(
+                "SELECT r.event_id,e.title,r.status,r.registered_at,r.updated_at,r.checkin_id "
+                "FROM event_registrations r JOIN events e ON e.event_id=r.event_id "
+                "WHERE r.telegram_id=? ORDER BY r.registered_at",(uid,)
+            )]
+            referrals=[dict(r) for r in db.execute(
+                "SELECT campaign_id,inviter_id,first_touch_at,status,qualified_event_id,qualified_at "
+                "FROM referral_attributions WHERE invitee_id=? OR inviter_id=? ORDER BY first_touch_at",
+                (uid,uid)
+            )]
+            redemptions=[dict(r) for r in db.execute(
+                "SELECT pr.redemption_id,pr.privilege_id,p.title,p.benefit_value,pr.branch_id,b.title AS branch_title,"
+                "pr.method,pr.redeemed_at FROM privilege_redemptions pr "
+                "JOIN privileges p USING(privilege_id) JOIN venue_branches b USING(branch_id) "
+                "WHERE pr.telegram_id=? ORDER BY pr.redeemed_at",(uid,)
+            )]
+            campaigns=[dict(r) for r in db.execute(
+                "SELECT campaign_id,kind,scope_type,scope_id,starts_at,ends_at,uses,status,created_at "
+                "FROM campaigns WHERE owner_id=? ORDER BY created_at",(uid,)
+            )]
+            activity=[dict(r) for r in db.execute(
+                "SELECT timestamp,action,entity_type,entity_id,source,result,method "
+                "FROM analytics_events WHERE actor_id=? ORDER BY timestamp",(str(uid),)
+            )]
+            return {
+                "exported_at":_now(),
+                "user":dict(user),
+                "passport":dict(passport),
+                "roles":roles,
+                "checkins":checkins,
+                "contributions":contributions,
+                "event_registrations":registrations,
+                "referrals":referrals,
+                "privilege_redemptions":redemptions,
+                "campaigns":campaigns,
+                "activity":activity,
+            }
+
+    def erase_user_data(self,telegram_id:int,*,actor_id:int,preserve_membership:bool=False):
+        uid=int(telegram_id);now=_now()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            user=db.execute("SELECT telegram_id FROM users WHERE telegram_id=?",(uid,)).fetchone()
+            if not user:
+                db.rollback(); return False
+            # Revoke any codes and personal access first; retain inactive FK anchor
+            # so historical event/venue rows remain referentially valid.
+            db.execute("UPDATE qr_tokens SET status='revoked' WHERE created_by=?",(uid,))
+            db.execute("DELETE FROM privilege_redemptions WHERE telegram_id=? OR actor_id=?",(uid,uid))
+            db.execute("DELETE FROM event_registrations WHERE telegram_id=?",(uid,))
+            db.execute("DELETE FROM contributions WHERE telegram_id=?",(uid,))
+            db.execute("DELETE FROM creator_applications WHERE telegram_id=?",(uid,))
+            db.execute("DELETE FROM referral_attributions WHERE invitee_id=? OR inviter_id=?",(uid,uid))
+            db.execute("DELETE FROM roles WHERE telegram_id=?",(uid,))
+            db.execute("DELETE FROM xp_ledger WHERE telegram_id=?",(uid,))
+            db.execute("DELETE FROM checkins WHERE telegram_id=?",(uid,))
+            db.execute("UPDATE campaigns SET status='archived' WHERE owner_id=?",(uid,))
+            db.execute("UPDATE events SET status='archived',updated_at=? WHERE organizer_id=?",(now,uid))
+            db.execute("UPDATE venue_branches SET status='archived',updated_at=? WHERE venue_id IN (SELECT venue_id FROM venues WHERE owner_id=?)",(now,uid))
+            db.execute("UPDATE venues SET owner_id=NULL,verified=0,status='archived',updated_at=? WHERE owner_id=?",(now,uid))
+            db.execute("DELETE FROM analytics_events WHERE actor_id=?",(str(uid),))
+            db.execute("DELETE FROM audit_log WHERE actor_id=?",(str(uid),))
+            if preserve_membership:
+                db.execute(
+                    "UPDATE passports SET xp_balance=0,public_profile=0,share_avatar=0,consent_geo_at=NULL,"
+                    "consent_public_content_at=NULL,consent_notifications_at=NULL,profile_json='{}',updated_at=? "
+                    "WHERE telegram_id=?",(now,uid)
+                )
+            else:
+                db.execute(
+                    "UPDATE passports SET xp_balance=0,citycode_status='GUEST',citycode_plan='',member_until=NULL,"
+                    "public_profile=0,share_avatar=0,consent_geo_at=NULL,consent_public_content_at=NULL,"
+                    "consent_notifications_at=NULL,profile_json='{}',updated_at=? WHERE telegram_id=?",(now,uid)
+                )
+            db.execute("UPDATE users SET username='',display_name='Удалённый пользователь',is_active=0,updated_at=? WHERE telegram_id=?",(now,uid))
+            self._audit(db,"privacy","user.erase","user",str(uid),
+                        {"status":"active"},{"status":"anonymized" if preserve_membership else "deactivated"},
+                        "User-initiated data erasure")
+            db.commit()
+            return True
+
     def admin_summary(self,viewer_id:int):
         with self._db() as db:
             if not self._has_permission(db,int(viewer_id),"export"):
