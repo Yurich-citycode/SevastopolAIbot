@@ -45,6 +45,54 @@ class FakeBot:
 
 
 
+
+def test_global_organizer_can_create_scoped_event_review_registrations_and_attendance(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.bootstrap_owner(42,"x"*40)
+    store.grant_role(
+        7,"organizer",granted_by=42,permissions=["create"],
+        scope_type="global",scope_id="",reason="Approved global event organizer"
+    )
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+
+    status,created=api.dispatch("POST","/api/events/create",{
+        "type":"community","title":"Harbour Meeting",
+        "starts_at":"2098-01-10T10:00:00Z","ends_at":"2098-01-10T12:00:00Z",
+        "capacity":10,"registration_mode":"request","checkin_mode":"manual",
+    },7)
+    assert status==201
+    event_id=created["event_id"]
+    organizer_roles=store.user_roles(7)
+    scoped=next(r for r in organizer_roles if r["role"]=="organizer" and r["scope_id"]==event_id)
+    assert {"publish","manage_registrations","manual_checkin"}.issubset(set(scoped["permissions"]))
+
+    status,published=api.dispatch("POST","/api/events/publish",{
+        "event_id":event_id,"status":"published"
+    },7)
+    assert status==200 and published["status"]=="published"
+
+    status,registration=api.dispatch("POST","/api/events/register",{
+        "event_id":event_id,"action":"register"
+    },42)
+    assert status==200 and registration["status"]=="requested"
+
+    status,queue=api.dispatch("GET",f"/api/events/{event_id}/registrations",{},7)
+    assert status==200 and queue["registrations"][0]["telegram_id"]==42
+
+    status,decision=api.dispatch("POST","/api/events/registration/decision",{
+        "event_id":event_id,"telegram_id":42,"approve":True,"reason":"Capacity checked"
+    },7)
+    assert status==200 and decision["changed"] is True
+
+    status,attendance=api.dispatch("POST","/api/events/attendance/manual",{
+        "event_id":event_id,"telegram_id":42,"reason":"Attended in person"
+    },7)
+    assert status==200 and attendance["attended"] is True
+    with store._db() as db:
+        row=db.execute("SELECT status FROM event_registrations WHERE event_id=? AND telegram_id=42",(event_id,)).fetchone()
+        assert row["status"]=="attended"
+
 def test_member_pass_qr_is_expiring_scoped_and_single_use_for_privilege_redemption(tmp_path):
     bot=FakeBot()
     store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
