@@ -775,6 +775,54 @@ class EcosystemStore:
             if cur.rowcount: self._audit(db,actor_id,"event.no_show","event",event_id,{}, {"user_id":telegram_id,"status":"no_show"},reason)
             db.commit(); return cur.rowcount==1
 
+    def event_registrations(self,event_id:str,*,viewer_id:int,status="requested",limit=100):
+        if status not in {"requested","registered","attended","no_show","cancelled"}:
+            raise ValueError("invalid event registration status")
+        with self._db() as db:
+            if not self._has_permission(db,int(viewer_id),"manage_registrations","event",event_id):
+                raise PermissionError("event registration management permission required")
+            size=max(1,min(200,int(limit)))
+            return [dict(row) for row in db.execute(
+                "SELECT r.event_id,r.telegram_id,r.status,r.registered_at,r.updated_at,r.checkin_id,"
+                "u.username,u.display_name FROM event_registrations r JOIN users u USING(telegram_id) "
+                "WHERE r.event_id=? AND r.status=? ORDER BY r.registered_at LIMIT ?",
+                (event_id,status,size)
+            )]
+
+    def manual_event_attendance(self,event_id:str,telegram_id:int,*,actor_id:int,reason:str):
+        if not str(reason).strip():
+            raise ValueError("manual attendance requires an audit reason")
+        now=_now()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._has_permission(db,int(actor_id),"manual_checkin","event",event_id):
+                db.rollback(); raise PermissionError("manual event attendance permission required")
+            event=db.execute("SELECT status FROM events WHERE event_id=?",(event_id,)).fetchone()
+            if not event or event["status"]!="published":
+                db.rollback(); raise KeyError("published event not found")
+            registration=db.execute(
+                "SELECT status FROM event_registrations WHERE event_id=? AND telegram_id=?",
+                (event_id,int(telegram_id))
+            ).fetchone()
+            if not registration or registration["status"]!="registered":
+                db.rollback(); return False
+            now_id=_id("attend")
+            db.execute(
+                "UPDATE event_registrations SET status='attended',updated_at=?,checkin_id=? "
+                "WHERE event_id=? AND telegram_id=? AND status='registered'",
+                (now,now_id,event_id,int(telegram_id))
+            )
+            self._qualify_referral_in_transaction(
+                db,int(telegram_id),qualified_event_id=now_id,event_type="event_attended"
+            )
+            self._audit(db,actor_id,"event.attendance_manual","event",event_id,
+                        {"telegram_id":telegram_id,"status":"registered"},
+                        {"telegram_id":telegram_id,"status":"attended","checkin_id":now_id},reason)
+            self._analytics(db,telegram_id,"EVENT_ATTENDED", "event",event_id,
+                            result="attended",method="organizer_confirm",
+                            metadata={"actor_id":actor_id,"reason":reason[:300]})
+            db.commit(); return True
+
     def create_creator_application(self,telegram_id:int,*,brand_name="",links=(),topics=(),city="",contact="",consent=False):
         if not consent: raise ValueError("creator application requires privacy consent")
         links=list(links);topics=list(topics)
