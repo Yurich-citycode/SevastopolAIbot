@@ -233,8 +233,7 @@ else
   printf '%s\n' "$OLD_COMMIT" > "$BACKUP_DIR/previous-commit.txt"
   cp -p "$APP_DIR/.env" "$BACKUP_DIR/docker.env"
   chmod 600 "$BACKUP_DIR/docker.env"
-  (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml stop bot) \\
-    || die "could not stop Docker bot for a consistent data backup"
+  (cd "$APP_DIR" && docker compose -f deploy/docker-compose.server.yml stop bot) || die "could not stop Docker bot for a consistent data backup"
   CONTAINER_STOPPED=1
   if [[ -d "$APP_DIR/deploy/bot-state" ]]; then
     touch "$BACKUP_DIR/data.present"
