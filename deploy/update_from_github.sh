@@ -13,7 +13,7 @@ set -Eeuo pipefail
 OWNER="Yurich-citycode"
 REPOSITORY="SevastopolAIbot"
 REMOTE="https://github.com/${OWNER}/${REPOSITORY}.git"
-REF="main"
+REF="MinBot"
 MODE="auto"
 APP_DIR="/opt/sevastopol-ai-bot"
 BACKUP_ROOT="/var/backups/sevastopol-ai-bot"
