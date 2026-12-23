@@ -506,6 +506,54 @@ def test_main_bot_menu_exposes_miniapp_only_when_frontend_and_https_api_configur
 
 
 
+
+def test_public_contribution_requires_consent_and_new_place_suggestion_is_moderated(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"member","Member")
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    status,created=api.dispatch("POST","/api/contributions",{
+        "entity_type":"location","entity_id":"","kind":"place_suggestion",
+        "text":"A new viewpoint with a safe public path",
+        "photo_url":"https://images.example.org/viewpoint.jpg","consent_public":False,
+    },42)
+    assert status==201 and created["moderation_status"]=="pending"
+    with store._db() as db:
+        row=db.execute("SELECT entity_type,entity_id,contribution_type,photo_url,public,moderation_status "
+                       "FROM contributions WHERE contribution_id=?",(created["contribution_id"],)).fetchone()
+        assert row["entity_type"]=="location"
+        assert row["entity_id"].startswith("suggestion_")
+        assert row["contribution_type"]=="place_suggestion"
+        assert row["photo_url"].startswith("https://")
+        assert row["public"]==0 and row["moderation_status"]=="pending"
+
+    try:
+        api.dispatch("POST","/api/contributions",{
+            "entity_type":"location","entity_id":"","kind":"place_suggestion",
+            "text":"Bad image URL","photo_url":"http://not-secure.example.org/a.jpg",
+            "consent_public":False,
+        },42)
+        assert False,"only HTTPS photo URLs should be accepted"
+    except HttpError as exc:
+        assert exc.status==400 and "HTTPS" in str(exc)
+
+
+def test_public_contribution_cannot_bypass_explicit_passport_consent(tmp_path):
+    bot=FakeBot()
+    store=EcosystemStore(tmp_path/"ecosystem.sqlite3",bootstrap_token="x"*40)
+    store.ensure_user(42,"member","Member")
+    store.set_catalog_entity("location","loc-1",status="published",title="Published place",
+        payload={},actor_id=42)
+    api=MainBotAPI(store,"123456:token",bot_module=bot)
+    try:
+        api.dispatch("POST","/api/contributions",{
+            "entity_type":"location","entity_id":"loc-1","kind":"note",
+            "text":"A public note","consent_public":True,
+        },42)
+        assert False,"public contribution must require saved Passport consent"
+    except HttpError as exc:
+        assert exc.status==403 and "consent" in str(exc).lower()
+
 def test_personal_export_includes_xp_checkins_and_durable_route_history(tmp_path):
     bot=FakeBot()
     route_db=RouteStore(tmp_path/"routes.sqlite3")
