@@ -8,6 +8,10 @@ help="$(bash "$SCRIPT" --help)"
 grep -q -- '--apply' <<<"$help"
 grep -q -- '--ref' <<<"$help"
 grep -q -- '--mode auto|systemd|docker' <<<"$help"
+grep -q 'REF="MinBot"' "$SCRIPT"
+grep -q 'systemctl stop sevastopol-ai-bot' "$SCRIPT"
+grep -q 'docker compose -f deploy/docker-compose.server.yml stop bot' "$SCRIPT"
+grep -q 'MINIAPP_API_URL' "$SCRIPT"
 
 if bash "$SCRIPT" --mode invalid >/dev/null 2>&1; then
   echo "invalid mode unexpectedly accepted" >&2
