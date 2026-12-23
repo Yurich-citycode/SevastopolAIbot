@@ -149,7 +149,8 @@ class RouteStore:
                 self._event(db, "ROUTE_CHECKIN_SUCCESS", str(user_id), route_id, point_id,
                             method, "accepted", {"distance_m": distance_m, "duplicate": True})
                 db.commit()
-                return {"accepted": True, "duplicate": True, "xp": 0}
+                return {"accepted": True, "duplicate": True, "xp": 0,
+                        "checkin_id": existing["checkin_id"]}
             checkin_id = _id("ci")
             db.execute("INSERT INTO route_checkins VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 checkin_id, now, str(user_id), username or "", route_id, point_id,
