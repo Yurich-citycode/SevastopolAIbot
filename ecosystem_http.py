@@ -284,6 +284,55 @@ class EcosystemAPI:
                 links=[str(x)[:300] for x in links],topics=[str(x)[:80] for x in topics],
                 city=str(body.get("city") or "")[:80],contact=str(body.get("contact") or "")[:120],consent=True)
             return 201,{"ok":True,"application_id":application_id}
+        if path == "/api/venues":
+            title=str(body.get("title") or "").strip()[:180]
+            if not title: raise HttpError(400,"venue title is required")
+            venue_id="venue_"+secrets.token_hex(12)
+            brand_id=str(body.get("brand_id") or ("brand_"+str(uid)))[:128]
+            self.store.create_venue(
+                venue_id,brand_id,uid,title,actor_id=uid,verified=False,status="draft"
+            )
+            return 201,{"ok":True,"venue_id":venue_id,"brand_id":brand_id,"status":"draft"}
+        if path == "/api/venues/branches":
+            venue_id=str(body.get("venue_id") or "").strip()[:128]
+            title=str(body.get("title") or "").strip()[:180]
+            if not venue_id or not title: raise HttpError(400,"venue_id and branch title are required")
+            lat=body.get("latitude");lon=body.get("longitude")
+            try:
+                lat=None if lat in (None,"") else float(lat)
+                lon=None if lon in (None,"") else float(lon)
+            except (TypeError,ValueError) as exc:
+                raise HttpError(400,"branch coordinates must be numbers") from exc
+            branch_id="branch_"+secrets.token_hex(12)
+            self.store.create_branch(
+                branch_id,venue_id,title,actor_id=uid,address=str(body.get("address") or "")[:240],
+                lat=lat,lon=lon,hours=body.get("hours") or {},contacts=body.get("contacts") or {},status="draft"
+            )
+            return 201,{"ok":True,"branch_id":branch_id,"venue_id":venue_id,"status":"draft"}
+        if path == "/api/venues/privileges":
+            venue_id=str(body.get("venue_id") or "").strip()[:128]
+            title=str(body.get("title") or "").strip()[:180]
+            benefit_type=str(body.get("benefit_type") or "").strip()
+            benefit_value=str(body.get("benefit_value") or "").strip()[:240]
+            starts_at=str(body.get("starts_at") or "").strip()
+            ends_at=str(body.get("ends_at") or "").strip()
+            if not all((venue_id,title,benefit_type,benefit_value,starts_at,ends_at)):
+                raise HttpError(400,"venue, title, benefit and validity period are required")
+            branch_ids=body.get("branch_ids") or []
+            weekdays=body.get("weekdays") or []
+            exclusions=body.get("exclusions") or []
+            if any(not isinstance(value,list) for value in (branch_ids,weekdays,exclusions)):
+                raise HttpError(400,"branch_ids, weekdays and exclusions must be arrays")
+            if len(branch_ids)>100 or len(weekdays)>7 or len(exclusions)>120:
+                raise HttpError(400,"privilege limits exceeded")
+            max_uses=None if body.get("max_uses") in (None,"") else int(body.get("max_uses"))
+            privilege_id="perk_"+secrets.token_hex(12)
+            self.store.create_privilege(
+                privilege_id,venue_id,title,benefit_type,benefit_value,actor_id=uid,
+                starts_at=starts_at,ends_at=ends_at,branch_ids=[str(x)[:128] for x in branch_ids],
+                weekdays=weekdays,exclusions=[str(x)[:10] for x in exclusions],max_uses=max_uses,
+            )
+            return 201,{"ok":True,"privilege_id":privilege_id,"status":"active"}
         if path == "/api/campaigns":
             kind=str(body.get("kind") or "creator").strip()
             if kind not in {"creator","partner","event","general"}:
