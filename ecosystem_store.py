@@ -1235,8 +1235,13 @@ class EcosystemStore:
             for role in roles:
                 role["permissions"]=json.loads(role.pop("permissions_json") or "[]")
             checkins=[dict(r) for r in db.execute(
-                "SELECT checkin_id,entity_type,entity_id,method,status,reason,occurred_at,source_ref "
+                "SELECT checkin_id,entity_type,entity_id,method,latitude,longitude,distance_m,accuracy_m,"
+                "actor_id,status,reason,occurred_at,source_ref "
                 "FROM checkins WHERE telegram_id=? ORDER BY occurred_at",(uid,)
+            )]
+            xp_ledger=[dict(r) for r in db.execute(
+                "SELECT ledger_id,source_event_id,event_type,entity_type,entity_id,amount,status,"
+                "occurred_at,reverses_ledger_id FROM xp_ledger WHERE telegram_id=? ORDER BY occurred_at",(uid,)
             )]
             contributions=[dict(r) for r in db.execute(
                 "SELECT contribution_id,entity_type,entity_id,contribution_type,text_content,"
@@ -1273,6 +1278,7 @@ class EcosystemStore:
                 "passport":dict(passport),
                 "roles":roles,
                 "checkins":checkins,
+                "xp_ledger":xp_ledger,
                 "contributions":contributions,
                 "event_registrations":registrations,
                 "referrals":referrals,
