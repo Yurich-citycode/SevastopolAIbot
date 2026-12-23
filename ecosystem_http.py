@@ -433,6 +433,46 @@ class MainBotAPI(EcosystemAPI):
         super().__init__(store, bot_token)
         self.bot_module = bot_module
         self.loop = loop
+        # Short-lived signed member passes are process-local and single-use.
+        # A restart invalidates every outstanding QR without touching member data.
+        self._member_pass_tokens = {}
+
+    def _issue_member_pass(self, telegram_id:int, ttl_seconds=120):
+        now=int(time.time())
+        ttl=max(30,min(300,int(ttl_seconds)))
+        for key,value in list(self._member_pass_tokens.items()):
+            if value[1] < now:
+                self._member_pass_tokens.pop(key,None)
+        if len(self._member_pass_tokens)>5000:
+            self._member_pass_tokens.clear()
+        nonce=secrets.token_urlsafe(18)
+        expires=now+ttl
+        payload=f"CCPASS1|{int(telegram_id)}|{expires}|{nonce}"
+        signature=hmac.new(self.bot_token.encode("utf-8"),payload.encode("utf-8"),hashlib.sha256).hexdigest()
+        raw=f"{payload}|{signature}"
+        token=base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+        self._member_pass_tokens[nonce]=(int(telegram_id),expires,hashlib.sha256(token.encode()).hexdigest())
+        return token,datetime.fromtimestamp(expires,timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _validate_member_pass(self,token:str):
+        try:
+            raw=base64.urlsafe_b64decode(str(token)+"="*((4-len(str(token))%4)%4)).decode("utf-8")
+            parts=raw.split("|")
+            if len(parts)!=5 or parts[0]!="CCPASS1":
+                return None
+            _,uid_raw,expires_raw,nonce,received=parts
+            uid=int(uid_raw);expires=int(expires_raw)
+            payload="|".join(parts[:-1])
+            expected=hmac.new(self.bot_token.encode("utf-8"),payload.encode("utf-8"),hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(received,expected) or expires<int(time.time()):
+                return None
+            expected_record=self._member_pass_tokens.get(nonce)
+            digest=hashlib.sha256(str(token).encode()).hexdigest()
+            if not expected_record or expected_record!=(uid,expires,digest):
+                return None
+            return {"telegram_id":uid,"expires_at":expires,"nonce":nonce}
+        except (ValueError,TypeError,UnicodeDecodeError):
+            return None
 
     def dispatch(self, method, path, body, uid):
         if self.loop and self.loop.is_running():
@@ -640,6 +680,35 @@ class MainBotAPI(EcosystemAPI):
         self.store.ensure_user(uid, identity.get("username",""), identity.get("display_name",""))
         if isinstance(p,dict):
             self._sync_main_passport_to_store(uid,p)
+        if method == "GET" and path == "/api/passport/qr":
+            _, user = self._main_user(uid)
+            if user["membership"]=="none":
+                raise HttpError(403,"Active CITY CODE membership is required for a member pass")
+            token,expires_at=self._issue_member_pass(uid,120)
+            return 200,{"ok":True,"token":token,"image":_qr_svg_data_uri(token),"expires_at":expires_at}
+        if method == "POST" and path == "/api/privileges/redeem":
+            token=str(body.get("member_pass") or "")
+            pass_data=self._validate_member_pass(token)
+            if not pass_data:
+                raise HttpError(403,"Member pass QR is invalid, expired or already used")
+            member_id=int(pass_data["telegram_id"])
+            member=self.bot_module.PASSPORTS.get(member_id)
+            if not isinstance(member,dict) or not self.bot_module.is_member_active(member_id):
+                raise HttpError(403,"Active CITY CODE membership is required")
+            self.store.ensure_user(member_id,str(member.get("username") or ""),str(member.get("name") or ""))
+            self._sync_main_passport_to_store(member_id,member)
+            privilege_id=str(body.get("privilege_id") or "").strip()
+            branch_id=str(body.get("branch_id") or "").strip()
+            idempotency_key=str(body.get("idempotency_key") or secrets.token_urlsafe(24)).strip()
+            if not privilege_id or not branch_id or len(idempotency_key)>128:
+                raise HttpError(400,"privilege_id, branch_id and a valid idempotency key are required")
+            result=self.store.redeem_privilege(
+                privilege_id,branch_id,member_id,method="employee_confirm",
+                idempotency_key=idempotency_key,actor_id=uid
+            )
+            if result.get("ok"):
+                self._member_pass_tokens.pop(pass_data["nonce"],None)
+            return 200,{"ok":True,**result}
         if method == "GET" and path == "/api/checkin-targets":
             return 200,{"ok":True,"targets":self._source_checkin_targets()}
         if method == "GET" and path == "/api/routes":
