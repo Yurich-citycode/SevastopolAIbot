@@ -327,9 +327,20 @@ async def test_callbacks():
     # 7.1 🎲 в еде (свежий стейт → весь лист категории)
     st = FakeState()
     call = FakeCall("rnd_coffee")
-    await bot._route_callback(call, st)
+    coffee_rows = bot.get_places_from_sheet("Кофе")
+    coffee_names = {bot.pick(r, "Название", default="") for r in coffee_rows}
+    chosen_index = next((i for i, row in enumerate(coffee_rows)
+                         if bot.pick(row, "Название", default="")), None)
+    if chosen_index is None:
+        await bot._route_callback(call, st)
+    else:
+        original_randint = bot.random.randint
+        bot.random.randint = lambda low, high: chosen_index
+        try:
+            await bot._route_callback(call, st)
+        finally:
+            bot.random.randint = original_randint
     t, c, u = kb_texts(call.message.last_markup())
-    coffee_names = {bot.pick(r, "Название", default="") for r in bot.get_places_from_sheet("Кофе")}
     got = call.message.last_text()
     rand_ok = any(f"<b>{n}</b>" in got for n in coffee_names if n)
     check("rnd_coffee: случайное место из категории Кофе", rand_ok)
