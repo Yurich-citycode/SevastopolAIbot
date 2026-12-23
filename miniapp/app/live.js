@@ -113,7 +113,63 @@
       ${state.createdCampaign?`<div class="live-alert"><b>Кампания создана</b><br>Код: <code>${esc(state.createdCampaign.code)}</code><br><a href="${esc(state.createdCampaign.deep_link)}">${esc(state.createdCampaign.deep_link)}</a></div>`:''}
       </section><section class="live-panel"><h2>Мои кампании</h2>${d.campaigns.length?d.campaigns.map(c=>`<article class="live-event"><div><b>${esc(c.code)} · ${esc(c.kind)}</b><small>${esc(c.qualification_event)} · ${esc(date(c.ends_at))}</small></div><span class="live-chip">использовано ${c.uses}</span></article>`).join(''):empty('Активных кампаний нет.')}</section><section class="live-panel"><h2>Реферальный путь</h2>${Object.entries(d.referrals||{}).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')||empty('Атрибуций пока нет.')}</section>`);
   }
-  function workspaceView(){return extraView('workspace','Кабинет роли','WORKSPACE · ТОЛЬКО НАЗНАЧЕННЫЕ SCOPE',d=>`<section class="live-panel"><h2>Доступные объекты</h2>${d.workspace.map(x=>x.admin?'<div class="live-chip">Администратор</div>':`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id||x.venue_id)} · ${esc(x.status)}</small></div><div class="live-actions">${x.event_id&&x.status==='draft'?`<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}" data-mode="${esc(x.checkin_mode||'none')}">Опубликовать</button>`:''}${x.event_id&&x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div></article>`).join('')||empty('Нет назначенных объектов.')}</section>${state.issuedQr?`<section class="live-panel"><h2>QR для события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Сохраните/покажите код участникам. Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}<section class="live-panel"><h2>Черновик события</h2><label>Название<input id="new-event-title" maxlength="180"></label><label>Тип<input id="new-event-type" maxlength="60" value="community"></label><label>Начало (ISO 8601 с зоной)<input id="new-event-start" placeholder="2027-01-10T10:00:00Z"></label><label>Окончание (ISO 8601 с зоной)<input id="new-event-end" placeholder="2027-01-10T12:00:00Z"></label><label>Вместимость<input id="new-event-capacity" type="number" min="1"></label><label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="gps_or_qr">GPS или QR</option></select></label><label>Широта (для геозоны)<input id="new-event-lat" type="number" step="any"></label><label>Долгота (для геозоны)<input id="new-event-lon" type="number" step="any"></label><button class="live-button" data-action="create-event">Создать черновик</button></section>`);}
+  function workspaceView(){
+    const roles=new Set((state.me?.roles||[]).map(r=>r.role));
+    const canManageVenue=roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin');
+    const canOrganize=roles.has('organizer')||roles.has('owner')||roles.has('admin');
+    return extraView('workspace','Кабинет роли','WORKSPACE · НАЗНАЧЕННЫЕ ОБЪЕКТЫ',d=>{
+      const venues=d.workspace.filter(x=>x.venue_id);
+      const events=d.workspace.filter(x=>x.event_id);
+      return `
+        <section class="live-panel"><h2>Мои заведения</h2>
+          ${venues.map(v=>`<article class="live-event"><div><b>${esc(v.title)}</b><small>${esc(v.venue_id)} · ${esc(v.status)} · ${v.verified?'проверено':'ожидает проверки'}</small>
+            ${(v.branches||[]).map(b=>`<small>${esc(b.title)} · ${esc(b.address||'адрес не указан')} · ${esc(b.status)} · ID: ${esc(b.branch_id)}</small>`).join('')||'<small>Филиалы ещё не добавлены</small>'}
+          </div></article>`).join('')||empty('Пока нет заведений в твоей области доступа.')}
+        </section>
+        ${canManageVenue?`
+        <section class="live-panel"><h2>Создать заведение</h2>
+          <label>Название<input id="new-venue-title" maxlength="180" placeholder="Название бренда или заведения"></label>
+          <button class="live-button" data-action="create-venue">Создать черновик заведения</button>
+          <p class="live-muted">Черновик доступен только владельцу и не появится в публичном каталоге до проверки и публикации.</p>
+        </section>
+        <section class="live-panel"><h2>Добавить филиал</h2>
+          <label>ID заведения<input id="new-branch-venue-id" maxlength="128" placeholder="venue_…"></label>
+          <label>Название филиала<input id="new-branch-title" maxlength="180" placeholder="Например, Проспект Нахимова"></label>
+          <label>Адрес<input id="new-branch-address" maxlength="240"></label>
+          <div class="live-row"><label>Широта<input id="new-branch-lat" type="number" step="any"></label><label>Долгота<input id="new-branch-lon" type="number" step="any"></label></div>
+          <button class="live-button" data-action="create-branch">Добавить черновик филиала</button>
+        </section>
+        <section class="live-panel"><h2>Привилегия CITY CODE</h2>
+          <label>ID заведения<input id="new-perk-venue-id" maxlength="128" placeholder="venue_…"></label>
+          <label>Название условия<input id="new-perk-title" maxlength="180" placeholder="Например, скидка участнику"></label>
+          <label>Тип выгоды<select id="new-perk-type"><option value="percent">Процент</option><option value="fixed">Фиксированная сумма</option><option value="offer">Специальное предложение</option><option value="other">Другое</option></select></label>
+          <label>Размер или описание<input id="new-perk-value" maxlength="240" placeholder="Например, 5%"></label>
+          <label>Начало (местное время)<input id="new-perk-start" type="datetime-local"></label>
+          <label>Окончание (местное время)<input id="new-perk-end" type="datetime-local"></label>
+          <label>Филиалы (ID через запятую, необязательно)<input id="new-perk-branches" maxlength="1000"></label>
+          <label>Лимит применений (необязательно)<input id="new-perk-max" type="number" min="1"></label>
+          <button class="live-button" data-action="create-privilege">Сохранить привилегию</button>
+          <p class="live-muted">Привилегия хранится отдельно от XP. Её активация сотрудником будет доступна после включения защищённого redemption-flow.</p>
+        </section>`:''}
+        ${canOrganize?`<section class="live-panel"><h2>Мои события</h2>
+          ${events.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id)} · ${esc(x.status)}</small></div>
+            <div class="live-actions">${x.status==='draft'? `<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}">Опубликовать</button>`:''}
+            ${x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div></article>`).join('')||empty('Нет событий в назначенной области.')}
+          <h2>Черновик события</h2>
+          <label>Название<input id="new-event-title" maxlength="180"></label>
+          <label>Тип<input id="new-event-type" maxlength="60" value="community"></label>
+          <label>Начало (ISO 8601 с зоной)<input id="new-event-start" placeholder="2027-01-10T10:00:00Z"></label>
+          <label>Окончание (ISO 8601 с зоной)<input id="new-event-end" placeholder="2027-01-10T12:00:00Z"></label>
+          <label>Вместимость<input id="new-event-capacity" type="number" min="1"></label>
+          <label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="gps_or_qr">GPS или QR</option></select></label>
+          <label>Широта<input id="new-event-lat" type="number" step="any"></label>
+          <label>Долгота<input id="new-event-lon" type="number" step="any"></label>
+          <button class="live-button" data-action="create-event">Создать черновик события</button>
+        </section>`:''}
+        ${state.issuedQr?`<section class="live-panel"><h2>QR события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}
+      `;
+    });
+  }
   function adminView(){return extraView('admin','Администрирование','RBAC · MODERATION · AUDIT',d=>`<section class="live-panel"><h2>Сводка</h2>${Object.entries(d.summary).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')}</section><section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section><section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>`);}
   async function loadPageData(page){
     const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:()=>api('/api/workspace'),admin:async()=>{const [summary,contributions,applications]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{})]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications};}};
