@@ -139,7 +139,7 @@ if [[ "$MODE" == systemd ]]; then
     esac
   done
 fi
-MINIAPP_HTTP_PORT="$(grep -m1 "^MINIAPP_HTTP_PORT=" "$SERVICE_ENV_FILE" | cut -d= -f2- | tr -d \"\r\")"
+MINIAPP_HTTP_PORT="$(grep -m1 "^MINIAPP_HTTP_PORT=" "$SERVICE_ENV_FILE" | cut -d= -f2- | tr -d \"\r\" || true)"
 MINIAPP_HTTP_PORT="${MINIAPP_HTTP_PORT:-8787}"
 [[ "$MINIAPP_HTTP_PORT" =~ ^[0-9]{1,5}$ ]] || die "MINIAPP_HTTP_PORT must be a TCP port number"
 (( 10#$MINIAPP_HTTP_PORT >= 1 && 10#$MINIAPP_HTTP_PORT <= 65535 )) || die "MINIAPP_HTTP_PORT is outside the TCP port range"
@@ -152,7 +152,7 @@ fi
 
 printf '  Mode:      %s\n  Target:    %s\n' "$MODE" "$mode_label"
 if (( MINIAPP_EXPECTED )); then
-  printf '  Mini App:  HTTPS frontend and API configured; loopback health will be checked on port 8787\n'
+  printf '  Mini App:  HTTPS frontend and API configured; loopback health will be checked on port %s\n' "$MINIAPP_HTTP_PORT"
 else
   warn "Mini App API origin is not configured in the service environment; API health check will be skipped"
 fi
