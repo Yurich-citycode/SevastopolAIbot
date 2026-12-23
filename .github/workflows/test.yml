@@ -3,7 +3,7 @@ name: Test bot and CITY CODE scenarios
 on:
   push:
     branches:
-      - arena/34896a7b-sevastopolaibot
+      - MinBot
   pull_request:
   workflow_dispatch:
 
@@ -37,6 +37,7 @@ jobs:
           node --check miniapp/app/live.js
           node --check miniapp/app/core.js
           node --check miniapp/app/bootstrap.js
+          node --test tests/test_miniapp_templates.mjs
           python -c 'import qrcode; qr=qrcode.QRCode(border=2); qr.add_data("install-check"); qr.make(fit=True); assert qr.get_matrix()'
       - name: Test main bot Mini App bridge, geolocation, routes, and TEST isolation
         run: python -m pytest -q tests/test_ecosystem_main_bridge.py tests/test_route_store.py tests/test_main_test_mode.py tests/test_qr_svg_encoder.py tests/test_owner_bootstrap_security.py
