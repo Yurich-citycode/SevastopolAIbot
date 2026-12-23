@@ -199,6 +199,27 @@
   const send=async(action,element)=>{
     try{
       if(action==='retry'){await refresh();return;}
+      if(action==='show-member-pass'){
+        state.memberPass=await api('/api/passport/qr');
+        toast('Временный QR-пропуск готов');render();return;
+      }
+      if(action==='scan-member-pass'){
+        if(!tg||!tg.showScanQrPopup)throw new Error('Сканер доступен только в актуальной версии Telegram.');
+        tg.showScanQrPopup({text:'Отсканируйте временный QR-пропуск участника CITY CODE'},scanned=>{
+          const token=String(scanned||'').trim();
+          if(!token){toast('QR-пропуск не распознан');return true;}
+          state.scannedMemberPass=token;toast('Пропуск считан. Выберите условие и филиал.');state.page='workspace';render();return true;
+        });return;
+      }
+      if(action==='redeem-privilege'){
+        if(!state.scannedMemberPass)throw new Error('Сначала отсканируй QR-пропуск участника.');
+        const privilegeId=document.getElementById('redeem-privilege-id').value;
+        const branchId=document.getElementById('redeem-branch-id').value;
+        if(!privilegeId||!branchId)throw new Error('Выбери условие и филиал.');
+        const result=await api('/api/privileges/redeem',{member_pass:state.scannedMemberPass,privilege_id:privilegeId,branch_id:branchId,
+          idempotency_key:crypto.randomUUID?crypto.randomUUID():`${Date.now()}-${Math.random()}`});
+        state.scannedMemberPass=null;toast(result.duplicate?'Повторная операция: уже учтена':'Привилегия подтверждена');await loadPageData('workspace');return;
+      }
       if(action==='save-profile'){
         const topics=document.getElementById('profile-topics').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,20);
         await api('/api/profile',{profile:{city:document.getElementById('profile-city').value,bio:document.getElementById('profile-bio').value,topics}});toast('Профиль сохранён');await refresh();return;
