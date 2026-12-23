@@ -525,12 +525,12 @@ class EcosystemStore:
         if not matches:
             return False
         src=f"referral:{row['campaign_id']}:{invitee_id}:{qualified_event_id}"
-        db.execute("UPDATE referral_attributions SET status='qualified',qualified_event_id=?,qualified_at=?,inviter_reward_source=?,invitee_reward_source=? WHERE invitee_id=?",
-                   (qualified_event_id,_now(),src+":inviter",src+":invitee",int(invitee_id)))
-        inviter_reward = self._award_xp(db,row["inviter_id"],source_event_id=src+":inviter",idempotency_key=src+":inviter",event_type="qualified_referral_inviter",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["inviter_xp"]),metadata={"invitee_id":invitee_id,"qualified_event_id":qualified_event_id})
-        invitee_reward = self._award_xp(db,int(invitee_id),source_event_id=src+":invitee",idempotency_key=src+":invitee",event_type="qualified_referral_invitee",entity_type=row["scope_type"],entity_id=row["scope_id"],amount=int(row["invitee_xp"]),metadata={"inviter_id":row["inviter_id"],"qualified_event_id":qualified_event_id})
-        final_status = "reward_issued" if inviter_reward or invitee_reward else "qualified"
-        db.execute("UPDATE referral_attributions SET status=? WHERE invitee_id=?",(final_status,int(invitee_id)))
+        # XP stays canonical in the main Telegram Passport JSON. Store only
+        # the evidence and a pending reward; the main-bot bridge applies both
+        # sides with per-beneficiary idempotency before marking this issued.
+        final_status = "reward_pending" if int(row["inviter_xp"]) or int(row["invitee_xp"]) else "qualified"
+        db.execute("UPDATE referral_attributions SET status=?,qualified_event_id=?,qualified_at=?,inviter_reward_source=?,invitee_reward_source=? WHERE invitee_id=?",
+                   (final_status,qualified_event_id,_now(),src+":inviter",src+":invitee",int(invitee_id)))
         self._analytics(db,invitee_id,"REFERRAL_QUALIFIED",row["scope_type"],row["scope_id"],campaign_id=row["campaign_id"],result=final_status,metadata={"qualified_event_id":qualified_event_id})
         return True
 
@@ -910,6 +910,42 @@ class EcosystemStore:
             self._analytics(db,telegram_id,"EVENT_ATTENDED", "event",event_id,
                             result="attended",method="organizer_confirm",
                             metadata={"actor_id":actor_id,"reason":reason[:300]})
+            db.commit(); return True
+
+    def pending_referral_rewards(self, invitee_id:int):
+        with self._db() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT a.invitee_id,a.inviter_id,a.campaign_id,a.qualified_event_id,"
+                "a.inviter_reward_source,a.invitee_reward_source,c.inviter_xp,c.invitee_xp,"
+                "c.scope_type,c.scope_id FROM referral_attributions a "
+                "JOIN campaigns c USING(campaign_id) "
+                "WHERE a.invitee_id=? AND a.status='reward_pending'",
+                (int(invitee_id),)
+            )]
+
+    def mark_referral_rewards_issued(self, invitee_id:int, qualified_event_id:str, *, actor_id:int):
+        now=_now()
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute(
+                "SELECT campaign_id,scope_type,scope_id,status FROM referral_attributions "
+                "WHERE invitee_id=? AND qualified_event_id=?",
+                (int(invitee_id),str(qualified_event_id))
+            ).fetchone()
+            if not row or row["status"]=="reward_issued":
+                db.rollback(); return False
+            if row["status"]!="reward_pending":
+                db.rollback(); return False
+            db.execute(
+                "UPDATE referral_attributions SET status='reward_issued' WHERE invitee_id=? AND qualified_event_id=?",
+                (int(invitee_id),str(qualified_event_id))
+            )
+            self._analytics(db,int(invitee_id),"REFERRAL_REWARD_ISSUED",row["scope_type"],row["scope_id"],
+                            campaign_id=row["campaign_id"],result="reward_issued",
+                            metadata={"qualified_event_id":str(qualified_event_id)})
+            self._audit(db,actor_id,"referral.reward_issued","referral",str(invitee_id),
+                        {"status":"reward_pending"},{"status":"reward_issued"},
+                        "Canonical Passport XP rewards persisted")
             db.commit(); return True
 
     def create_creator_application(self,telegram_id:int,*,brand_name="",links=(),topics=(),city="",contact="",consent=False):
