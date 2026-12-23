@@ -159,21 +159,28 @@
           <p class="live-muted">${state.scannedMemberPass?'QR-пропуск считан. Он одноразовый и действует ограниченное время.':'Сотрудник сканирует QR с экрана паспорта участника.'}</p>
           <button class="live-button" data-action="redeem-privilege" ${state.scannedMemberPass&&(d.perks||[]).length?'':'disabled'}>Подтвердить применение</button>
         </section>`:''}
-        ${canOrganize?`<section class="live-panel"><h2>Мои события</h2>
-          ${events.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id)} · ${esc(x.status)}</small></div>
-            <div class="live-actions">${x.status==='draft'? `<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}">Опубликовать</button>`:''}
-            ${x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div></article>`).join('')||empty('Нет событий в назначенной области.')}
+        \${canOrganize?\`<section class="live-panel"><h2>Мои события</h2>
+          \${events.map(x=>{
+            const ops=d.eventOps?.[x.event_id]||{requested:[],registered:[]};
+            return \`<article class="live-event"><div><b>\${esc(x.title)}</b><small>\${esc(x.event_id)} · \${esc(x.status)}</small></div>
+              <div class="live-actions">\${x.status==='draft'? \`<button class="live-button" data-action="publish-event" data-id="\${esc(x.event_id)}" data-lat="\${esc(x.latitude??'')}" data-lon="\${esc(x.longitude??'')}">Опубликовать</button>\`:''}
+              \${x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?\`<button class="live-button secondary" data-action="issue-qr" data-id="\${esc(x.event_id)}">Создать QR</button>\`:''}</div>
+              \${ops.requested.length?\`<h3>Заявки на участие</h3>\${ops.requested.map(r=>\`<div class="live-row"><span>\${esc(r.display_name||r.username||r.telegram_id)} · \${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-registration-decision" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="event-registration-decision" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}" data-approve="0">Отклонить</button></div></div>\`).join('')}\`:''}
+              \${ops.registered.length?\`<h3>Подтверждённые участники</h3>\${ops.registered.map(r=>\`<div class="live-row"><span>\${esc(r.display_name||r.username||r.telegram_id)} · \${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-manual-attendance" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}">Отметить присутствие</button><button class="live-button secondary" data-action="event-no-show" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}">Не явился</button></div></div>\`).join('')}\`:''}
+            </article>\`;
+          }).join('')||empty('Нет событий в назначенной области.')}
           <h2>Черновик события</h2>
           <label>Название<input id="new-event-title" maxlength="180"></label>
           <label>Тип<input id="new-event-type" maxlength="60" value="community"></label>
           <label>Начало (ISO 8601 с зоной)<input id="new-event-start" placeholder="2027-01-10T10:00:00Z"></label>
           <label>Окончание (ISO 8601 с зоной)<input id="new-event-end" placeholder="2027-01-10T12:00:00Z"></label>
           <label>Вместимость<input id="new-event-capacity" type="number" min="1"></label>
-          <label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="gps_or_qr">GPS или QR</option></select></label>
+          <label>Регистрация<select id="new-event-registration"><option value="open">Свободная</option><option value="request">По запросу организатору</option><option value="closed">Закрыта</option></select></label>
+          <label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="manual">Вручную сотрудником</option><option value="gps_or_qr">GPS или QR</option></select></label>
           <label>Широта<input id="new-event-lat" type="number" step="any"></label>
           <label>Долгота<input id="new-event-lon" type="number" step="any"></label>
           <button class="live-button" data-action="create-event">Создать черновик события</button>
-        </section>`:''}
+        </section>\`:''}
         ${state.issuedQr?`<section class="live-panel"><h2>QR события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}
       `;
     });
@@ -184,7 +191,7 @@
     <section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section>
     <section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>`);}
   async function loadPageData(page){
-    const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:async()=>{const [w,p]=await Promise.all([api('/api/workspace'),api('/api/perks')]);return{...w,perks:p.perks||[]};},admin:async()=>{const [summary,contributions,applications,venueQueue]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{}),api('/api/admin/venues/queue')]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications,venueQueue};}};
+    const calls={checkins:async()=>{const result=await api('/api/checkin-targets');state.checkinTargets=result.targets||[];return result;},partners:()=>api('/api/partners'),perks:()=>api('/api/perks'),growth:()=>api('/api/growth'),workspace:async()=>{const [w,p]=await Promise.all([api('/api/workspace'),api('/api/perks')]);const events=(w.workspace||[]).filter(x=>x.event_id);const pairs=await Promise.all(events.map(async e=>{try{const [requested,registered]=await Promise.all([api('/api/events/'+encodeURIComponent(e.event_id)+'/registrations'),api('/api/events/'+encodeURIComponent(e.event_id)+'/attendees')]);return[e.event_id,{requested:requested.registrations||[],registered:registered.registrations||[]}];}catch(_){return[e.event_id,{requested:[],registered:[]}];}}));return{...w,perks:p.perks||[],eventOps:Object.fromEntries(pairs)};},admin:async()=>{const [summary,contributions,applications,venueQueue]=await Promise.all([api('/api/admin/summary'),api('/api/admin/contributions/queue',{status:'pending'}),api('/api/admin/creator-applications/queue',{}),api('/api/admin/venues/queue')]);return{summary:summary.summary,contributions:contributions.contributions,applications:applications.applications,venueQueue};}};
     if(!calls[page])return;
     state.extra[page]=null;render();
     try{state.extra[page]=await calls[page]();}catch(e){state.extra[page]={error:e.message};}
@@ -331,7 +338,7 @@
       }
       if(action==='create-event'){
         const capacity=document.getElementById('new-event-capacity').value;
-        const lat=document.getElementById('new-event-lat').value,lon=document.getElementById('new-event-lon').value;const result=await api('/api/events/create',{title:document.getElementById('new-event-title').value,type:document.getElementById('new-event-type').value,starts_at:document.getElementById('new-event-start').value,ends_at:document.getElementById('new-event-end').value,capacity:capacity?Number(capacity):null,checkin_mode:document.getElementById('new-event-checkin').value,latitude:lat?Number(lat):null,longitude:lon?Number(lon):null});
+        const lat=document.getElementById('new-event-lat').value,lon=document.getElementById('new-event-lon').value;const result=await api('/api/events/create',{title:document.getElementById('new-event-title').value,type:document.getElementById('new-event-type').value,starts_at:document.getElementById('new-event-start').value,ends_at:document.getElementById('new-event-end').value,capacity:capacity?Number(capacity):null,registration_mode:document.getElementById('new-event-registration').value,checkin_mode:document.getElementById('new-event-checkin').value,latitude:lat?Number(lat):null,longitude:lon?Number(lon):null});
         toast(`Черновик создан: ${result.event_id}`);await loadPageData('workspace');return;
       }
       if(action==='publish-event'){
@@ -344,6 +351,18 @@
       }
       if(action==='revoke-qr'){
         await api('/api/events/qr/revoke',{qr_id:element.dataset.id,reason:'QR rotation'});state.issuedQr=null;toast('QR отозван');await loadPageData('workspace');return;
+      }
+      if(action==='event-registration-decision'){
+        await api('/api/events/registration/decision',{event_id:element.dataset.eventId,telegram_id:Number(element.dataset.userId),approve:element.dataset.approve==='1',reason:'Решение организатора из Mini App'});
+        toast(element.dataset.approve==='1'?'Участник принят':'Заявка отклонена');await loadPageData('workspace');return;
+      }
+      if(action==='event-manual-attendance'){
+        await api('/api/events/attendance/manual',{event_id:element.dataset.eventId,telegram_id:Number(element.dataset.userId),reason:'Подтверждено организатором на месте'});
+        toast('Присутствие зафиксировано');await loadPageData('workspace');return;
+      }
+      if(action==='event-no-show'){
+        await api('/api/events/no-show',{event_id:element.dataset.eventId,telegram_id:Number(element.dataset.userId),reason:'Неявка отмечена организатором'});
+        toast('Неявка зафиксирована');await loadPageData('workspace');return;
       }
       if(action==='moderate'){
         await api('/api/admin/contributions/decision',{contribution_id:element.dataset.id,approve:element.dataset.approve==='1',reason:'Решение из Mini App'});toast('Решение сохранено');await loadPageData('admin');return;
