@@ -15,7 +15,7 @@
       apiBase = location.origin;
     }
   } catch (_) { apiBase = ''; }
-  const state = {page:'passport',me:null,passport:null,activity:null,events:[],routes:[],checkinTargets:[],contributions:[],application:null,extra:{},issuedQr:null,routeQr:null,error:''};
+  const state = {page:'passport',me:null,passport:null,activity:null,events:[],routes:[],checkinTargets:[],contributions:[],application:null,extra:{},issuedQr:null,routeQr:null,createdCampaign:null,error:''};
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date = v => v ? new Date(v).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}) : '—';
   const api = async (path, body) => {
@@ -79,6 +79,7 @@
   function moreView(){
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
     const links=[['routes','Маршруты','Точки, GPS-отметки и прогресс'],['checkins','Отметиться рядом','Опубликованные локации и места'],['partners','Партнёры города','Публичные верифицированные заведения'],['perks','Привилегии','Условия и филиалы'],['contribute','Мои вклады','Заметки и модерация'],['creator','Автор / партнёр','Заявки и собственные кампании']];
+    if(roles.has('verified_creator')||roles.has('campaign_partner')||roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['growth','Реферальные кампании','Ссылки, атрибуция и подтверждённые действия']);
     if(roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['workspace','Кабинет роли','События и объекты в назначенном scope']);
     if(roles.has('owner')||roles.has('admin'))links.push(['admin','Администрирование','Очередь модерации и контроль доступа']);
     return `${header('Разделы','CITY PASSPORT · ЭКОСИСТЕМА')}<section class="live-panel">${links.map(([id,title,desc])=>`<button class="live-menu-item" data-page="${id}"><b>${title}</b><small>${desc}</small><span>Открыть →</span></button>`).join('')}</section>`;
@@ -91,7 +92,28 @@
   }
   function partnersView(){return extraView('partners','Партнёры','ГОРОД · ВЕРИФИЦИРОВАННЫЕ МЕСТА',d=>`<section class="live-panel">${d.partners.length?d.partners.map(p=>`<article class="live-event"><div><b>${esc(p.title)}</b><small>${p.branches.map(b=>`${esc(b.title)}${b.address?' · '+esc(b.address):''}`).join('<br>')||'Филиалы уточняются'}</small></div><span class="live-chip">проверен</span></article>`).join(''):empty('В каталоге пока нет опубликованных заведений.')}</section>`);}
   function perksView(){return extraView('perks','Привилегии','CITY CODE · УСЛОВИЯ',d=>`<section class="live-panel">${d.perks.length?d.perks.map(p=>`<article class="live-event"><div><b>${esc(p.title)}</b><small>${esc(p.partner_title)} · ${esc(p.benefit_value)} · до ${esc(date(p.ends_at))}</small></div><span class="live-chip">${esc(p.benefit_type)}</span></article>`).join(''):empty('Активных привилегий пока нет. Активировать выгоду может только подтверждённый сотрудник филиала.')}</section>`);}
-  function growthView(){return extraView('growth','Кабинет автора','CAMPAIGNS · QUALIFIED REFERRALS',d=>`<section class="live-panel"><h2>Мои кампании</h2>${d.campaigns.length?d.campaigns.map(c=>`<article class="live-event"><div><b>${esc(c.code)} · ${esc(c.kind)}</b><small>${esc(c.qualification_event)} · ${esc(date(c.ends_at))}</small></div><span class="live-chip">использовано ${c.uses}</span></article>`).join(''):empty('Активных кампаний нет. Награда не начисляется за один переход или /start.')}</section><section class="live-panel"><h2>Реферальный путь</h2>${Object.entries(d.referrals||{}).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')||empty('Атрибуций пока нет.')}</section>`);}
+  function growthView(){
+    const roles=new Set((state.me?.roles||[]).map(r=>r.role));
+    const canReward=(state.me?.roles||[]).some(r=>(r.permissions||[]).includes('issue_reward'));
+    const kinds=[];
+    if(roles.has('verified_creator')||roles.has('campaign_partner')||roles.has('owner')||roles.has('admin'))kinds.push(['creator','Авторская']);
+    if(roles.has('partner_manager')||roles.has('venue_manager')||roles.has('owner')||roles.has('admin'))kinds.push(['partner','Партнёрская']);
+    if(roles.has('organizer')||roles.has('owner')||roles.has('admin'))kinds.push(['event','Событийная']);
+    if(roles.has('owner')||roles.has('admin'))kinds.push(['general','Общая']);
+    return extraView('growth','Реферальные кампании','ATTRIBUTION · QUALIFIED ACTIONS',d=>`<section class="live-panel"><h2>Создать кампанию</h2>
+      <label>Тип кампании<select id="campaign-kind">${kinds.map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
+      <label>Тип области<select id="campaign-scope"><option value="global">Глобальная</option><option value="venue">Заведение</option><option value="event">Событие</option><option value="location">Локация</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option><option value="venue_branch">Филиал</option></select></label>
+      <label>ID области (для ограниченной кампании)<input id="campaign-scope-id" maxlength="128" placeholder="ID заведения, события или точки"></label>
+      <label>Начало (местное время)<input id="campaign-start" type="datetime-local"></label>
+      <label>Окончание (местное время)<input id="campaign-end" type="datetime-local"></label>
+      <label>Что засчитывается<select id="campaign-qualification"><option value="geo_checkin">Подтверждённый гео-чек-ин</option><option value="event_attended">Подтверждённое посещение события</option><option value="approved_contribution">Одобренный вклад</option></select></label>
+      ${canReward?`<div class="live-row"><label>XP пригласившему<input id="campaign-inviter-xp" type="number" min="0" max="100000" value="0"></label><label>XP приглашённому<input id="campaign-invitee-xp" type="number" min="0" max="100000" value="0"></label></div>`:'<p class="live-muted">Вознаграждение в XP не включено для этой роли. Награда может быть задана только при наличии отдельного права issue_reward.</p>'}
+      <label>Лимит приглашений (необязательно)<input id="campaign-max-uses" type="number" min="1" placeholder="Без лимита"></label>
+      <button class="live-button" data-action="create-campaign" ${kinds.length?'':'disabled'}>Создать кампанию</button>
+      <p class="live-muted">Сам переход по ссылке и команда /start не дают XP. Атрибуция фиксируется отдельно, награда возможна только после выбранного подтверждённого действия.</p>
+      ${state.createdCampaign?`<div class="live-alert"><b>Кампания создана</b><br>Код: <code>${esc(state.createdCampaign.code)}</code><br><a href="${esc(state.createdCampaign.deep_link)}">${esc(state.createdCampaign.deep_link)}</a></div>`:''}
+      </section><section class="live-panel"><h2>Мои кампании</h2>${d.campaigns.length?d.campaigns.map(c=>`<article class="live-event"><div><b>${esc(c.code)} · ${esc(c.kind)}</b><small>${esc(c.qualification_event)} · ${esc(date(c.ends_at))}</small></div><span class="live-chip">использовано ${c.uses}</span></article>`).join(''):empty('Активных кампаний нет.')}</section><section class="live-panel"><h2>Реферальный путь</h2>${Object.entries(d.referrals||{}).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')||empty('Атрибуций пока нет.')}</section>`);
+  }
   function workspaceView(){return extraView('workspace','Кабинет роли','WORKSPACE · ТОЛЬКО НАЗНАЧЕННЫЕ SCOPE',d=>`<section class="live-panel"><h2>Доступные объекты</h2>${d.workspace.map(x=>x.admin?'<div class="live-chip">Администратор</div>':`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id||x.venue_id)} · ${esc(x.status)}</small></div><div class="live-actions">${x.event_id&&x.status==='draft'?`<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}" data-mode="${esc(x.checkin_mode||'none')}">Опубликовать</button>`:''}${x.event_id&&x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div></article>`).join('')||empty('Нет назначенных объектов.')}</section>${state.issuedQr?`<section class="live-panel"><h2>QR для события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Сохраните/покажите код участникам. Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}<section class="live-panel"><h2>Черновик события</h2><label>Название<input id="new-event-title" maxlength="180"></label><label>Тип<input id="new-event-type" maxlength="60" value="community"></label><label>Начало (ISO 8601 с зоной)<input id="new-event-start" placeholder="2027-01-10T10:00:00Z"></label><label>Окончание (ISO 8601 с зоной)<input id="new-event-end" placeholder="2027-01-10T12:00:00Z"></label><label>Вместимость<input id="new-event-capacity" type="number" min="1"></label><label>Режим отметки<select id="new-event-checkin"><option value="none">Нет</option><option value="gps">GPS</option><option value="qr">QR</option><option value="gps_or_qr">GPS или QR</option></select></label><label>Широта (для геозоны)<input id="new-event-lat" type="number" step="any"></label><label>Долгота (для геозоны)<input id="new-event-lon" type="number" step="any"></label><button class="live-button" data-action="create-event">Создать черновик</button></section>`);}
   function adminView(){return extraView('admin','Администрирование','RBAC · MODERATION · AUDIT',d=>`<section class="live-panel"><h2>Сводка</h2>${Object.entries(d.summary).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')}</section><section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section><section class="live-panel"><h2>Заявки авторов</h2>${d.applications.map(a=>`<article class="live-event"><div><b>${esc(a.brand_name||'Без названия')}</b><small>${esc(a.city)} · user ${esc(a.telegram_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-creator" data-id="${esc(a.application_id)}">Подтвердить автора</button></div></article>`).join('')||empty('Новых заявок нет.')}</section>`);}
   async function loadPageData(page){
@@ -174,6 +196,24 @@
         const links=document.getElementById('creator-links').value.split('\n').map(x=>x.trim()).filter(Boolean);
         const topics=document.getElementById('creator-topics').value.split(',').map(x=>x.trim()).filter(Boolean);
         await api('/api/creator/applications',{brand_name:document.getElementById('creator-brand').value,city:document.getElementById('creator-city').value,links,topics,contact:document.getElementById('creator-contact').value,consent:true});toast('Заявка отправлена');await refresh();return;
+      }
+      if(action==='create-campaign'){
+        const localStart=document.getElementById('campaign-start').value;
+        const localEnd=document.getElementById('campaign-end').value;
+        if(!localStart||!localEnd)throw new Error('Укажи начало и окончание кампании.');
+        const scopeType=document.getElementById('campaign-scope').value;
+        const scopeId=document.getElementById('campaign-scope-id').value.trim();
+        if(scopeType!=='global'&&!scopeId)throw new Error('Для ограниченной кампании нужен ID области.');
+        const inviter=document.getElementById('campaign-inviter-xp');
+        const invitee=document.getElementById('campaign-invitee-xp');
+        const maxUses=document.getElementById('campaign-max-uses').value;
+        const payload={kind:document.getElementById('campaign-kind').value,scope_type:scopeType,scope_id:scopeId,
+          starts_at:new Date(localStart).toISOString(),ends_at:new Date(localEnd).toISOString(),
+          qualification_event:document.getElementById('campaign-qualification').value,
+          inviter_xp:inviter?Number(inviter.value||0):0,invitee_xp:invitee?Number(invitee.value||0):0,
+          max_uses:maxUses?Number(maxUses):null};
+        state.createdCampaign=await api('/api/campaigns',payload);
+        toast('Кампания создана. Ссылка готова.');await loadPageData('growth');return;
       }
       if(action==='create-event'){
         const capacity=document.getElementById('new-event-capacity').value;
