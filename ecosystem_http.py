@@ -175,11 +175,13 @@ class EcosystemAPI:
             return 200, {"ok":True, **self.store.user_activity(uid,viewer_id=uid)}
         if method == "GET" and path == "/api/events":
             return 200, {"ok":True,"events":self.store.published_events(uid)}
-        if method == "GET" and path.startswith("/api/events/") and path.endswith("/registrations"):
-            event_id=path[len("/api/events/"):-len("/registrations")].strip("/")
+        if method == "GET" and path.startswith("/api/events/") and (path.endswith("/registrations") or path.endswith("/attendees")):
+            suffix="/attendees" if path.endswith("/attendees") else "/registrations"
+            event_id=path[len("/api/events/"):-len(suffix)].strip("/")
             if not event_id: raise HttpError(400,"event_id is required")
+            desired_status="registered" if suffix=="/attendees" else "requested"
             return 200,{"ok":True,"registrations":self.store.event_registrations(
-                event_id,viewer_id=uid,status="requested"
+                event_id,viewer_id=uid,status=desired_status
             )}
         if method == "GET" and path == "/api/partners":
             return 200,{"ok":True,"partners":self.store.public_venues()}
