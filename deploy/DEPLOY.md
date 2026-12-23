@@ -129,7 +129,7 @@ REF='<тот же полный SHA>'; set -o pipefail; curl -fsSL "https://raw.g
 
 `auto` определяет systemd install в `/opt/sevastopol-ai-bot` или чистый Docker Git checkout. Для checkout в нестандартном пути передай `--mode docker --app-dir <путь>`.
 
-Updater требует существующие `/etc/sevastopol-ai-bot.env` и systemd unit; значения секретов не печатает и не заменяет. Перед заменой создаёт защищённый backup кода, состояния и зависимостей, вызывает штатный `install.sh`, проверяет, что служба активна, и при ошибке возвращает предыдущий код. Если deployment работает через Docker Git checkout, запускать из отдельной инструкции режима Docker с `--mode docker --app-dir <путь к checkout>`; updater остановится, если рабочее дерево не чистое.
+Updater требует существующие `/etc/sevastopol-ai-bot.env` и systemd unit; значения секретов не печатает и не заменяет. Перед заменой создаёт защищённый backup кода, состояния и зависимостей, вызывает штатный `install.sh`, который переустанавливает закреплённый `qrcode==8.2` и проверяет импорт SVG-модуля QR, затем проверяет, что служба активна. При ошибке updater возвращает предыдущий код. Если deployment работает через Docker Git checkout, запускать из отдельной инструкции режима Docker с `--mode docker --app-dir <путь к checkout>`; updater остановится, если рабочее дерево не чистое.
 
 Ограничение smoke-check: «service/container running» подтверждает только успешный запуск процесса, не живой Telegram/E2E. Оставь backup до проверки бота в Telegram и сверки логов.
 

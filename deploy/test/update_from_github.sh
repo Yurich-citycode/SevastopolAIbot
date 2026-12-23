@@ -126,9 +126,11 @@ chown -R "$TEST_USER:$TEST_USER" "$TEST_DATA"
 chmod 700 "$TEST_DATA"
 if [[ ! -x "$TEST_APP/.venv/bin/python" ]]; then python3 -m venv "$TEST_APP/.venv"; fi
 if ! "$TEST_APP/.venv/bin/pip" install -q --upgrade pip \
-    || ! "$TEST_APP/.venv/bin/pip" install -q -r "$TEST_APP/requirements.txt"; then
+    || ! "$TEST_APP/.venv/bin/pip" install -q -r "$TEST_APP/requirements.txt" \
+    || ! "$TEST_APP/.venv/bin/pip" install -q --force-reinstall --no-deps "qrcode==8.2" \
+    || ! "$TEST_APP/.venv/bin/python" -c 'from qrcode.image.svg import SvgPathImage; assert SvgPathImage'; then
   restore_test
-  die "dependency installation failed; TEST application was rolled back"
+  die "dependency/SVG QR check failed; TEST application was rolled back"
 fi
 
 install -m 644 "$TEST_APP/deploy/test/sevastopol-ai-bot-test.service" "$TEST_UNIT"
