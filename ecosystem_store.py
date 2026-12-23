@@ -596,6 +596,10 @@ class EcosystemStore:
             required_role={"creator":{"verified_creator","campaign_partner"},"partner":{"partner_manager","venue_manager"},"event":{"organizer","admin","owner"},"general":{"admin","owner"}}[kind]
             if not self._has_role(db,int(owner_id),required_role,scope_type,scope_id) and not self._has_permission(db,int(owner_id),"manage_roles"):
                 db.rollback(); raise PermissionError("campaign owner role/scope required")
+            if (int(inviter_xp) > 0 or int(invitee_xp) > 0) and not self._has_permission(
+                db, int(owner_id), "issue_reward", scope_type, str(scope_id)
+            ):
+                db.rollback(); raise PermissionError("issue_reward permission required for XP-bearing campaigns")
             values=(cid,int(owner_id),kind,scope_type,str(scope_id),code,starts_at,ends_at,max_uses,
                     qualification_event,int(inviter_xp),int(invitee_xp),"active",_json(rules),_now())
             db.execute("INSERT INTO campaigns VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)",values)
@@ -623,6 +627,25 @@ class EcosystemStore:
             db.execute("UPDATE campaigns SET uses=uses+1 WHERE campaign_id=?",(campaign["campaign_id"],))
             self._analytics(db,invitee_id,"REFERRAL_ATTRIBUTED",campaign["scope_type"],campaign["scope_id"],source=code,campaign_id=campaign["campaign_id"],result="bot_started",metadata={"inviter_id":inviter_id})
             db.commit(); return True
+
+    def attribute_referral_by_code(self, invitee_id: int, code: str, *, actor_id: int) -> bool:
+        """Bind a validated Telegram user to an active campaign without awarding XP."""
+        normalized = str(code or "").strip()
+        if not normalized or len(normalized) > 128:
+            return False
+        if int(actor_id) != int(invitee_id):
+            raise PermissionError("invitee identity must come from validated user auth")
+        now = _now()
+        with self._db() as db:
+            campaign = db.execute(
+                "SELECT owner_id FROM campaigns WHERE code=? AND status='active' AND starts_at<=? AND ends_at>?",
+                (normalized, now, now),
+            ).fetchone()
+        if not campaign:
+            return False
+        return self.attribute_referral(
+            int(invitee_id), int(campaign["owner_id"]), normalized, actor_id=int(actor_id)
+        )
 
     def qualify_referral(self, invitee_id: int, *, qualified_event_id: str, event_type: str):
         with self._db() as db:
