@@ -1189,6 +1189,39 @@ class EcosystemStore:
             )]
             return {"venues":venues,"branches":branches}
 
+    def managed_roles(self,viewer_id:int,limit=200):
+        """List only active role grants inside the caller's manage_roles scope."""
+        size=max(1,min(500,int(limit)))
+        with self._db() as db:
+            now=_now()
+            scopes=[dict(r) for r in db.execute(
+                "SELECT scope_type,scope_id FROM roles WHERE telegram_id=? AND revoked_at IS NULL "
+                "AND (expires_at IS NULL OR expires_at>?) AND instr(permissions_json,'manage_roles')>0",
+                (int(viewer_id),now)
+            )]
+            if not scopes:
+                raise PermissionError("manage_roles permission required")
+            global_scope=any(r["scope_type"]=="global" for r in scopes)
+            rows=db.execute(
+                "SELECT r.grant_id,r.telegram_id,r.role,r.scope_type,r.scope_id,r.permissions_json,"
+                "r.granted_by,r.reason,r.granted_at,r.expires_at,u.username,u.display_name "
+                "FROM roles r JOIN users u ON u.telegram_id=r.telegram_id "
+                "WHERE r.revoked_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>?) "
+                "ORDER BY r.granted_at DESC LIMIT ?",
+                (now,size)
+            ).fetchall()
+            result=[]
+            for row in rows:
+                visible=global_scope or any(
+                    scope["scope_type"]==row["scope_type"] and scope["scope_id"]==row["scope_id"]
+                    for scope in scopes
+                )
+                if visible:
+                    item=dict(row)
+                    item["permissions"]=json.loads(item.pop("permissions_json") or "[]")
+                    result.append(item)
+            return result
+
     def admin_summary(self,viewer_id:int):
         with self._db() as db:
             if not self._has_permission(db,int(viewer_id),"export"):
