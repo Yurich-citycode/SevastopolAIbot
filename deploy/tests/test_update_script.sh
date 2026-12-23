@@ -12,6 +12,7 @@ grep -q 'REF="MinBot"' "$SCRIPT"
 grep -q 'systemctl stop sevastopol-ai-bot' "$SCRIPT"
 grep -q 'docker compose -f deploy/docker-compose.server.yml stop bot' "$SCRIPT"
 grep -q 'MINIAPP_API_URL' "$SCRIPT"
+grep -q 'MINIAPP_HTTP_PORT' "$SCRIPT"
 
 if bash "$SCRIPT" --mode invalid >/dev/null 2>&1; then
   echo "invalid mode unexpectedly accepted" >&2
