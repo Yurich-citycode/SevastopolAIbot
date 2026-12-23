@@ -533,22 +533,59 @@ class MainBotAPI(EcosystemAPI):
         except (ValueError,TypeError,UnicodeDecodeError):
             return None
 
+    def _reconcile_pending_referral_rewards(self):
+        """Apply qualified campaign rewards to canonical Passport JSON exactly once."""
+        if not self.bot_module or not callable(getattr(self.bot_module,"award_campaign_xp",None)):
+            return
+        try:
+            pending=self.store.pending_referral_rewards()
+            for row in pending:
+                complete=True
+                for beneficiary,uid,amount in (
+                    ("inviter",int(row["inviter_id"]),int(row["inviter_xp"] or 0)),
+                    ("invitee",int(row["invitee_id"]),int(row["invitee_xp"] or 0)),
+                ):
+                    if amount<=0:
+                        continue
+                    result=self.bot_module.award_campaign_xp(
+                        uid,amount,campaign_id=str(row["campaign_id"]),
+                        qualified_event_id=str(row["qualified_event_id"]),
+                        beneficiary=beneficiary,
+                    )
+                    if not result or result.get("ok") is not True:
+                        complete=False
+                        break
+                if complete:
+                    self.store.mark_referral_rewards_issued(
+                        int(row["invitee_id"]),str(row["qualified_event_id"]),
+                        actor_id=int(row["invitee_id"])
+                    )
+        except Exception:
+            # Qualification/check-in already committed; reconciliation is
+            # retryable and must never turn a valid visit into an HTTP failure.
+            LOG.exception("Qualified referral reward reconciliation failed")
+
+    def _dispatch_and_reconcile(self, method, path, body, uid):
+        result=self._dispatch_main(method,path,body,uid)
+        self._reconcile_pending_referral_rewards()
+        return result
+
     def dispatch(self, method, path, body, uid):
         if self.loop and self.loop.is_running():
             import asyncio
             try:
                 if asyncio.get_running_loop() is self.loop:
-                    return self._dispatch_main(method, path, body, uid)
+                    return self._dispatch_and_reconcile(method, path, body, uid)
             except RuntimeError:
                 pass
             future = asyncio.run_coroutine_threadsafe(self._dispatch_on_bot_loop(method, path, body, uid), self.loop)
             return future.result(timeout=20)
         if self.bot_module is not None:
-            return self._dispatch_main(method, path, body, uid)
+            return self._dispatch_and_reconcile(method, path, body, uid)
         raise RuntimeError("Mini App must be attached to the main bot process")
 
     async def _dispatch_on_bot_loop(self, method, path, body, uid):
-        return self._dispatch_main(method, path, body, uid)
+        return self._dispatch_and_reconcile(method, path, body, uid)
 
     def _identity(self, raw_init_data):
         # Verification is pure; writes to bot_state and SQLite are serialized on the bot loop.
