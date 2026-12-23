@@ -267,6 +267,35 @@
         state.createdCampaign=await api('/api/campaigns',payload);
         toast('Кампания создана. Ссылка готова.');await loadPageData('growth');return;
       }
+      if(action==='create-venue'){
+        const title=document.getElementById('new-venue-title').value.trim();
+        if(!title)throw new Error('Укажи название заведения.');
+        const result=await api('/api/venues',{title});
+        toast(`Черновик создан: ${result.venue_id}`);
+        await refresh();state.page='workspace';await loadPageData('workspace');return;
+      }
+      if(action==='create-branch'){
+        const venueId=document.getElementById('new-branch-venue-id').value.trim();
+        const title=document.getElementById('new-branch-title').value.trim();
+        if(!venueId||!title)throw new Error('Укажи ID заведения и название филиала.');
+        const lat=document.getElementById('new-branch-lat').value;
+        const lon=document.getElementById('new-branch-lon').value;
+        const result=await api('/api/venues/branches',{venue_id:venueId,title,address:document.getElementById('new-branch-address').value,
+          latitude:lat===''?null:Number(lat),longitude:lon===''?null:Number(lon)});
+        toast(`Черновик филиала создан: ${result.branch_id}`);await loadPageData('workspace');return;
+      }
+      if(action==='create-privilege'){
+        const start=document.getElementById('new-perk-start').value;
+        const end=document.getElementById('new-perk-end').value;
+        if(!start||!end)throw new Error('Укажи срок действия привилегии.');
+        const branchIds=document.getElementById('new-perk-branches').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,100);
+        const max=document.getElementById('new-perk-max').value;
+        const result=await api('/api/venues/privileges',{venue_id:document.getElementById('new-perk-venue-id').value.trim(),
+          title:document.getElementById('new-perk-title').value.trim(),benefit_type:document.getElementById('new-perk-type').value,
+          benefit_value:document.getElementById('new-perk-value').value.trim(),starts_at:new Date(start).toISOString(),
+          ends_at:new Date(end).toISOString(),branch_ids:branchIds,max_uses:max?Number(max):null});
+        toast(`Привилегия сохранена: ${result.privilege_id}`);await loadPageData('workspace');return;
+      }
       if(action==='create-event'){
         const capacity=document.getElementById('new-event-capacity').value;
         const lat=document.getElementById('new-event-lat').value,lon=document.getElementById('new-event-lon').value;const result=await api('/api/events/create',{title:document.getElementById('new-event-title').value,type:document.getElementById('new-event-type').value,starts_at:document.getElementById('new-event-start').value,ends_at:document.getElementById('new-event-end').value,capacity:capacity?Number(capacity):null,checkin_mode:document.getElementById('new-event-checkin').value,latitude:lat?Number(lat):null,longitude:lon?Number(lon):null});
