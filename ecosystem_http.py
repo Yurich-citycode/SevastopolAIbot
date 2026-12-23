@@ -421,13 +421,8 @@ class EcosystemAPI:
                 max_uses=None if body.get("max_uses") in (None,"") else int(body.get("max_uses"))
             except (TypeError,ValueError) as exc:
                 raise HttpError(400,"campaign XP and max_uses must be integers") from exc
-            if inviter_xp<0 or invitee_xp<0 or (max_uses is not None and max_uses<1):
-                raise HttpError(400,"campaign rewards and limits cannot be negative or zero")
-            # Main-bot Passport XP is still canonical in bot_state.json. Do not
-            # credit the auxiliary SQLite projection until a parity-tested ledger
-            # cutover exists; otherwise a later passport sync could overwrite it.
-            if inviter_xp or invitee_xp:
-                raise HttpError(409,"Campaign XP rewards are locked until the main Passport ledger migration is accepted")
+            if inviter_xp<0 or invitee_xp<0 or inviter_xp>10000 or invitee_xp>10000 or (max_uses is not None and max_uses<1):
+                raise HttpError(400,"campaign rewards must be between 0 and 10000 XP; limits must be positive")
             rules=body.get("rules") or {}
             if not isinstance(rules,dict):
                 raise HttpError(400,"campaign rules must be an object")
