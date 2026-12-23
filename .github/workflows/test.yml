@@ -23,6 +23,10 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: citycode_clone/requirements.txt
+      - name: Set up Node for Mini App syntax checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -30,6 +34,9 @@ jobs:
       - name: Compile main and clone bot code and verify QR dependency
         run: |
           python -m py_compile sevastopolaibot.py ecosystem_http.py ecosystem_store.py ecosystem_passport_rules.py route_store.py citycode_clone/sevastopolaibot.py citycode_clone/storage_migration.py citycode_clone/ecosystem_store.py citycode_clone/ecosystem_http.py citycode_clone/passport_rules.py
+          node --check miniapp/app/live.js
+          node --check miniapp/app/core.js
+          node --check miniapp/app/bootstrap.js
           python -c 'import qrcode; qr=qrcode.QRCode(border=2); qr.add_data("install-check"); qr.make(fit=True); assert qr.get_matrix()'
       - name: Test main bot Mini App bridge, geolocation, routes, and TEST isolation
         run: python -m pytest -q tests/test_ecosystem_main_bridge.py tests/test_route_store.py tests/test_main_test_mode.py tests/test_qr_svg_encoder.py tests/test_owner_bootstrap_security.py
