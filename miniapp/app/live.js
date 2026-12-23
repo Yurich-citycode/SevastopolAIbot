@@ -180,15 +180,15 @@
           <p class="live-muted">${state.scannedMemberPass?'QR-пропуск считан. Он одноразовый и действует ограниченное время.':'Сотрудник сканирует QR с экрана паспорта участника.'}</p>
           <button class="live-button" data-action="redeem-privilege" ${state.scannedMemberPass&&(d.perks||[]).length?'':'disabled'}>Подтвердить применение</button>
         </section>`:''}
-        \${canOrganize?\`<section class="live-panel"><h2>Мои события</h2>
-          \${events.map(x=>{
+        ${canOrganize?`<section class="live-panel"><h2>Мои события</h2>
+          ${events.map(x=>{
             const ops=d.eventOps?.[x.event_id]||{requested:[],registered:[]};
-            return \`<article class="live-event"><div><b>\${esc(x.title)}</b><small>\${esc(x.event_id)} · \${esc(x.status)}</small></div>
-              <div class="live-actions">\${x.status==='draft'? \`<button class="live-button" data-action="publish-event" data-id="\${esc(x.event_id)}" data-lat="\${esc(x.latitude??'')}" data-lon="\${esc(x.longitude??'')}">Опубликовать</button>\`:''}
-              \${x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?\`<button class="live-button secondary" data-action="issue-qr" data-id="\${esc(x.event_id)}">Создать QR</button>\`:''}</div>
-              \${ops.requested.length?\`<h3>Заявки на участие</h3>\${ops.requested.map(r=>\`<div class="live-row"><span>\${esc(r.display_name||r.username||r.telegram_id)} · \${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-registration-decision" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="event-registration-decision" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}" data-approve="0">Отклонить</button></div></div>\`).join('')}\`:''}
-              \${ops.registered.length?\`<h3>Подтверждённые участники</h3>\${ops.registered.map(r=>\`<div class="live-row"><span>\${esc(r.display_name||r.username||r.telegram_id)} · \${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-manual-attendance" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}">Отметить присутствие</button><button class="live-button secondary" data-action="event-no-show" data-event-id="\${esc(x.event_id)}" data-user-id="\${esc(r.telegram_id)}">Не явился</button></div></div>\`).join('')}\`:''}
-            </article>\`;
+            return `<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.event_id)} · ${esc(x.status)}</small></div>
+              <div class="live-actions">${x.status==='draft'? `<button class="live-button" data-action="publish-event" data-id="${esc(x.event_id)}" data-lat="${esc(x.latitude??'')}" data-lon="${esc(x.longitude??'')}">Опубликовать</button>`:''}
+              ${x.status==='published'&&['qr','gps_or_qr'].includes(x.checkin_mode)?`<button class="live-button secondary" data-action="issue-qr" data-id="${esc(x.event_id)}">Создать QR</button>`:''}</div>
+              ${ops.requested.length?`<h3>Заявки на участие</h3>${ops.requested.map(r=>`<div class="live-row"><span>${esc(r.display_name||r.username||r.telegram_id)} · ${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-registration-decision" data-event-id="${esc(x.event_id)}" data-user-id="${esc(r.telegram_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="event-registration-decision" data-event-id="${esc(x.event_id)}" data-user-id="${esc(r.telegram_id)}" data-approve="0">Отклонить</button></div></div>`).join('')}`:''}
+              ${ops.registered.length?`<h3>Подтверждённые участники</h3>${ops.registered.map(r=>`<div class="live-row"><span>${esc(r.display_name||r.username||r.telegram_id)} · ${esc(r.telegram_id)}</span><div class="live-actions"><button class="live-button" data-action="event-manual-attendance" data-event-id="${esc(x.event_id)}" data-user-id="${esc(r.telegram_id)}">Отметить присутствие</button><button class="live-button secondary" data-action="event-no-show" data-event-id="${esc(x.event_id)}" data-user-id="${esc(r.telegram_id)}">Не явился</button></div></div>`).join('')}`:''}
+            </article>`;
           }).join('')||empty('Нет событий в назначенной области.')}
           <h2>Черновик события</h2>
           <label>Название<input id="new-event-title" maxlength="180"></label>
@@ -201,7 +201,7 @@
           <label>Широта<input id="new-event-lat" type="number" step="any"></label>
           <label>Долгота<input id="new-event-lon" type="number" step="any"></label>
           <button class="live-button" data-action="create-event">Создать черновик события</button>
-        </section>\`:''}
+        </section>`:''}
         ${state.issuedQr?`<section class="live-panel"><h2>QR события</h2><img class="live-qr" alt="Одноразовый QR" src="${state.issuedQr.image}"><code>${esc(state.issuedQr.token)}</code><small class="live-muted">Секретный token показывается один раз.</small><button class="live-button secondary" data-action="revoke-qr" data-id="${esc(state.issuedQr.qr_id)}">Отозвать QR</button></section>`:''}
       `;
     });
