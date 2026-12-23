@@ -729,7 +729,7 @@ def route_checkin(user_id: int, username: str, item: dict, point_id: str,
         pr = route_core.route_progress(points, entry)
         return {"ok": True, "reason": "accepted", "distance_m": check.get("distance_m"),
                 "radius_m": check.get("radius_m"), "xp": 0, "progress": pr,
-                "point": point, "already": True}
+                "point": point, "already": True, "checkin_id": saved.get("checkin_id")}
 
     gained = 0
     now = now_iso()
@@ -764,7 +764,7 @@ def route_checkin(user_id: int, username: str, item: dict, point_id: str,
     save_state()
     return {"ok": True, "reason": "accepted", "distance_m": check.get("distance_m"),
             "radius_m": check.get("radius_m"), "xp": gained, "progress": pr,
-            "point": point, "already": already}
+            "point": point, "already": already, "checkin_id": saved.get("checkin_id")}
 
 
 def route_checkin_by_key(user_id: int, username: str, route_key: str, point_id: str,
