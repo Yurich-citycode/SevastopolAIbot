@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - MinBot
+      - main
   pull_request:
   workflow_dispatch:
 
