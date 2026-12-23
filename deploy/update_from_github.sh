@@ -139,6 +139,11 @@ if [[ "$MODE" == systemd ]]; then
     esac
   done
 fi
+MINIAPP_HTTP_PORT="$(grep -m1 "^MINIAPP_HTTP_PORT=" "$SERVICE_ENV_FILE" | cut -d= -f2- | tr -d \"\r\")"
+MINIAPP_HTTP_PORT="${MINIAPP_HTTP_PORT:-8787}"
+[[ "$MINIAPP_HTTP_PORT" =~ ^[0-9]{1,5}$ ]] || die "MINIAPP_HTTP_PORT must be a TCP port number"
+(( 10#$MINIAPP_HTTP_PORT >= 1 && 10#$MINIAPP_HTTP_PORT <= 65535 )) || die "MINIAPP_HTTP_PORT is outside the TCP port range"
+
 MINIAPP_EXPECTED=0
 if grep -Eq '^[[:space:]]*MINIAPP_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE" \
    && grep -Eq '^[[:space:]]*MINIAPP_API_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE"; then
@@ -274,7 +279,7 @@ fi
 if (( MINIAPP_EXPECTED )); then
   miniapp_ready=0
   for attempt in $(seq 1 20); do
-    if curl --fail --silent http://127.0.0.1:8787/api/health | grep -q '"service":"sevastopol-miniapp"'; then
+    if curl --fail --silent "http://127.0.0.1:$MINIAPP_HTTP_PORT/api/health" | grep -q '"service":"sevastopol-miniapp"'; then
       miniapp_ready=1
       break
     fi
