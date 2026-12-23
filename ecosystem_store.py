@@ -934,8 +934,9 @@ class EcosystemStore:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             row=db.execute(
-                "SELECT campaign_id,scope_type,scope_id,status FROM referral_attributions "
-                "WHERE invitee_id=? AND qualified_event_id=?",
+                "SELECT a.campaign_id,c.scope_type,c.scope_id,a.status "
+                "FROM referral_attributions a JOIN campaigns c USING(campaign_id) "
+                "WHERE a.invitee_id=? AND a.qualified_event_id=?",
                 (int(invitee_id),str(qualified_event_id))
             ).fetchone()
             if not row or row["status"]=="reward_issued":
