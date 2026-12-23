@@ -121,16 +121,18 @@ case "$MODE" in
 esac
 
 MINIAPP_EXPECTED=0
-if grep -Eq '^[[:space:]]*MINIAPP_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE"; then
+if grep -Eq '^[[:space:]]*MINIAPP_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE" \
+   && grep -Eq '^[[:space:]]*MINIAPP_API_URL=[[:space:]]*https://' "$SERVICE_ENV_FILE"; then
   MINIAPP_EXPECTED=1
 fi
 
 printf '  Mode:      %s\n  Target:    %s\n' "$MODE" "$mode_label"
 if (( MINIAPP_EXPECTED )); then
-  printf '  Mini App:  HTTPS frontend configured; loopback API health will be verified (button needs MINIAPP_API_URL)\n'
+  printf '  Mini App:  HTTPS frontend and API configured; loopback health will be checked on port 8787\n'
 else
-  warn "MINIAPP_URL is not HTTPS; loopback Mini App API health will not be checked"
+  warn "Mini App API origin is not configured in the service environment; API health check will be skipped"
 fi
+
 if (( ! APPLY )); then
   warn "DRY RUN ONLY: no backup, checkout, build, or restart performed"
   printf '  To apply the pinned update: sudo bash deploy/update_from_github.sh --apply --ref %q --mode %q --app-dir %q\n' "$REF" "$MODE" "$APP_DIR"
