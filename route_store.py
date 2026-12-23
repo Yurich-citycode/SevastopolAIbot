@@ -350,12 +350,12 @@ class RouteStore:
                 "FROM xp_log WHERE user_id=? ORDER BY created_at",(uid,)
             )]
             contributions=[dict(row) for row in db.execute(
-                "SELECT contribution_id,created_at,route_id,point_id,kind,text,moderation_status "
+                "SELECT contribution_id,created_at,route_id,point_id,type AS kind,text,moderation_status "
                 "FROM route_contributions WHERE user_id=? ORDER BY created_at",(uid,)
             )]
             analytics=[dict(row) for row in db.execute(
-                "SELECT created_at,event_type,route_id,point_id,method,result,details_json "
-                "FROM analytics WHERE user_id=? ORDER BY created_at",(uid,)
+                "SELECT timestamp,event_type,route_id,point_id,method,result,details AS details_json "
+                "FROM analytics WHERE user_id=? ORDER BY timestamp",(uid,)
             )]
             return {"checkins":checkins,"progress":progress,"xp_log":xp,
                     "contributions":contributions,"analytics":analytics}
