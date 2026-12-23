@@ -861,6 +861,40 @@ class EcosystemStore:
                         {"branch_id":branch_id,"title":title,"status":status})
             db.commit()
 
+    def set_venue_status(self, venue_id:str, *, actor_id:int, status:str, verified:bool, reason=""):
+        if status not in {"draft","published","archived"}: raise ValueError("invalid venue status")
+        if verified and status!="published": raise ValueError("verified venue must be published")
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM venues WHERE venue_id=?",(venue_id,)).fetchone()
+            if not row: db.rollback(); raise KeyError("venue not found")
+            if not self._has_permission(db,int(actor_id),"publish","venue",venue_id):
+                db.rollback(); raise PermissionError("venue publish permission required")
+            before=dict(row)
+            db.execute("UPDATE venues SET status=?,verified=?,updated_at=? WHERE venue_id=?",
+                       (status,int(bool(verified)),_now(),venue_id))
+            self._audit(db,actor_id,"venue.review","venue",venue_id,before,
+                        {"status":status,"verified":bool(verified)},reason)
+            db.commit()
+        return {"venue_id":venue_id,"status":status,"verified":bool(verified)}
+
+    def set_branch_status(self, branch_id:str, *, actor_id:int, status:str, reason=""):
+        if status not in {"draft","published","archived"}: raise ValueError("invalid branch status")
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT * FROM venue_branches WHERE branch_id=?",(branch_id,)).fetchone()
+            if not row: db.rollback(); raise KeyError("branch not found")
+            venue_id=str(row["venue_id"])
+            if not self._has_permission(db,int(actor_id),"publish","venue",venue_id):
+                db.rollback(); raise PermissionError("venue publish permission required for branch")
+            before=dict(row)
+            db.execute("UPDATE venue_branches SET status=?,updated_at=? WHERE branch_id=?",
+                       (status,_now(),branch_id))
+            self._audit(db,actor_id,"venue.branch_review","venue",venue_id,before,
+                        {"branch_id":branch_id,"status":status},reason)
+            db.commit()
+        return {"branch_id":branch_id,"status":status}
+
     def create_privilege(self,privilege_id:str,partner_id:str,title:str,benefit_type:str,benefit_value:str,*,actor_id:int,starts_at:str,ends_at:str,branch_ids=(),weekdays=(),exclusions=(),max_uses=None):
         starts_at=_utc_timestamp(starts_at);ends_at=_utc_timestamp(ends_at)
         if starts_at>=ends_at: raise ValueError("privilege end must follow start")
