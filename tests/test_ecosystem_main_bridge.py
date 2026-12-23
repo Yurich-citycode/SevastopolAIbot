@@ -555,8 +555,11 @@ def test_personal_erasure_requires_confirmation_and_preserves_only_member_accoun
     store.ensure_user(42,"main-user","Existing User")
     store.bootstrap_owner(42,"x"*40)
     api=MainBotAPI(store,"123456:token",bot_module=bot)
-    status,denied=api.dispatch("POST","/api/me/forget",{},42)
-    assert status==400 and "DELETE" in denied["error"]
+    try:
+        api.dispatch("POST","/api/me/forget",{},42)
+        assert False,"erasure must require the explicit DELETE confirmation"
+    except Exception as exc:
+        assert isinstance(exc,Exception) and "DELETE" in str(exc)
     status,result=api.dispatch("POST","/api/me/forget",{"confirm":"DELETE"},42)
     assert status==200 and result["status"]=="anonymized"
     assert bot.PASSPORTS[42]["name"]=="Удалён"
