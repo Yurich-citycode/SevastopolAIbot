@@ -64,11 +64,14 @@ say "3/5 Зависимости (1–2 минуты)"
 [ -x "$APP_DIR/.venv/bin/python" ] || python3 -m venv "$APP_DIR/.venv"
 "$APP_DIR/.venv/bin/pip" install -q --upgrade pip
 "$APP_DIR/.venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"
-# Reinstall the pinned QR package explicitly: preserve the SVG backend required by Mini App QR issuance.
+# Reinstall the pinned QR encoder; Mini App renders SVG from its core matrix and needs no image plugin.
 "$APP_DIR/.venv/bin/pip" install -q --force-reinstall --no-deps "qrcode==8.2"
 "$APP_DIR/.venv/bin/python" - <<'PY'
-from qrcode.image.svg import SvgPathImage
-assert SvgPathImage is not None
+import qrcode
+code = qrcode.QRCode(border=2)
+code.add_data("install-check")
+code.make(fit=True)
+assert code.get_matrix()
 PY
 
 say "4/5 Настройки → $ENV_FILE"

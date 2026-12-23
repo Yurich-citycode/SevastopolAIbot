@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
-import io
 import hmac
 import math
 import json
@@ -18,7 +17,6 @@ import time
 import threading
 import urllib.parse
 import qrcode
-from qrcode.image.svg import SvgPathImage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,6 +34,24 @@ APP_DIR = BASE_DIR / "miniapp" / "app"
 MAX_BODY = 32 * 1024
 MAX_AUTH_AGE = 24 * 60 * 60
 LOG = logging.getLogger("ecosystem_http")
+
+
+def _qr_svg_data_uri(value: str) -> str:
+    """Render a small QR SVG from the encoder matrix without an image backend plugin."""
+    code = qrcode.QRCode(border=2)
+    code.add_data(str(value))
+    code.make(fit=True)
+    matrix = code.get_matrix()
+    if not matrix or any(len(row) != len(matrix) for row in matrix):
+        raise ValueError("QR encoder returned an invalid matrix")
+    size = len(matrix)
+    commands = [f"M{x} {y}h1v1h-1z" for y, row in enumerate(matrix)
+                for x, dark in enumerate(row) if dark]
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" '
+           f'width="{size * 8}" height="{size * 8}" shape-rendering="crispEdges">'
+           f'<rect width="{size}" height="{size}" fill="#fff"/>'
+           f'<path d="{"".join(commands)}" fill="#000"/></svg>')
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
 def _validated_main_db_path(raw: str) -> Path:
@@ -224,9 +240,8 @@ class EcosystemAPI:
             event_id=str(body.get("event_id") or "")
             expires_at=body.get("expires_at") or (datetime.now(timezone.utc)+timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
             qr=self.store.issue_qr("event",event_id,created_by=uid,expires_at=expires_at)
-            image=qrcode.make(qr["token"],image_factory=SvgPathImage,box_size=8,border=2)
-            output=io.BytesIO();image.save(output)
-            return 201,{"ok":True,"qr_id":qr["qr_id"],"token":qr["token"],"image":"data:image/svg+xml;base64,"+base64.b64encode(output.getvalue()).decode("ascii"),"expires_at":expires_at}
+            image=_qr_svg_data_uri(qr["token"])
+            return 201,{"ok":True,"qr_id":qr["qr_id"],"token":qr["token"],"image":image,"expires_at":expires_at}
         if path == "/api/events/qr/revoke":
             changed=self.store.revoke_qr(str(body.get("qr_id") or ""),actor_id=uid,reason=str(body.get("reason") or "")[:500])
             return 200,{"ok":True,"revoked":changed}
@@ -562,10 +577,9 @@ class MainBotAPI(EcosystemAPI):
             except ValueError as exc:
                 raise HttpError(400,str(exc)) from exc
             expires_at=(datetime.now(timezone.utc)+timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            image=qrcode.make("qr_"+token,image_factory=SvgPathImage,box_size=8,border=2)
-            output=io.BytesIO();image.save(output)
+            image=_qr_svg_data_uri("qr_"+token)
             route_db.log_event("ROUTE_QR_ISSUED",user_id=uid,route_id=route_id,point_id=point_id,method="qr",result="issued",details={"qr_id":qr_id,"expires_at":expires_at})
-            return 201,{"ok":True,"qr_id":qr_id,"token":token,"image":"data:image/svg+xml;base64,"+base64.b64encode(output.getvalue()).decode("ascii"),"expires_at":expires_at}
+            return 201,{"ok":True,"qr_id":qr_id,"token":token,"image":image,"expires_at":expires_at}
         if method == "POST" and path == "/api/routes/qr/revoke":
             if not self.bot_module.is_admin(uid):
                 raise HttpError(403,"Bot administrator permission required")

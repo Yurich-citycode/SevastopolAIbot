@@ -30,9 +30,9 @@ jobs:
       - name: Compile main and clone bot code and verify QR dependency
         run: |
           python -m py_compile sevastopolaibot.py ecosystem_http.py ecosystem_store.py ecosystem_passport_rules.py route_store.py citycode_clone/sevastopolaibot.py citycode_clone/storage_migration.py citycode_clone/ecosystem_store.py citycode_clone/ecosystem_http.py citycode_clone/passport_rules.py
-          python -c 'from qrcode.image.svg import SvgPathImage; assert SvgPathImage'
+          python -c 'import qrcode; qr=qrcode.QRCode(border=2); qr.add_data("install-check"); qr.make(fit=True); assert qr.get_matrix()'
       - name: Test main bot Mini App bridge, geolocation, routes, and TEST isolation
-        run: python -m pytest -q tests/test_ecosystem_main_bridge.py tests/test_route_store.py tests/test_main_test_mode.py
+        run: python -m pytest -q tests/test_ecosystem_main_bridge.py tests/test_route_store.py tests/test_main_test_mode.py tests/test_qr_svg_encoder.py
       - name: Test main route GPS/QR core scenarios
         run: python tests/test_routes_core.py
       - name: Test server updater safety and argument parsing

@@ -128,7 +128,7 @@ if [[ ! -x "$TEST_APP/.venv/bin/python" ]]; then python3 -m venv "$TEST_APP/.ven
 if ! "$TEST_APP/.venv/bin/pip" install -q --upgrade pip \
     || ! "$TEST_APP/.venv/bin/pip" install -q -r "$TEST_APP/requirements.txt" \
     || ! "$TEST_APP/.venv/bin/pip" install -q --force-reinstall --no-deps "qrcode==8.2" \
-    || ! "$TEST_APP/.venv/bin/python" -c 'from qrcode.image.svg import SvgPathImage; assert SvgPathImage'; then
+    || ! "$TEST_APP/.venv/bin/python" -c 'import qrcode; qr=qrcode.QRCode(border=2); qr.add_data("install-check"); qr.make(fit=True); assert qr.get_matrix()'; then
   restore_test
   die "dependency/SVG QR check failed; TEST application was rolled back"
 fi
