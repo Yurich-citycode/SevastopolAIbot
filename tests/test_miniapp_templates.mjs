@@ -31,8 +31,8 @@ test("creator application has its own page and privacy contains only privacy con
   const creatorStart = source.indexOf("function creatorView()");
   const settingsStart = source.indexOf("function settingsView()");
   const moreStart = source.indexOf("function moreView()");
-  assert.ok(creatorStart >= 0 && settingsStart >= 0 && moreStart > settingsStart);
-  const settings = source.slice(settingsStart, moreStart);
+  assert.ok(settingsStart >= 0 && creatorStart > settingsStart && moreStart > creatorStart);
+  const settings = source.slice(settingsStart, creatorStart);
   assert.doesNotMatch(settings, /Заявка автора|creator-apply/);
   assert.match(source, /creator:creatorView/);
   assert.match(source, /data-action="creator-apply"/);
