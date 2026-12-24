@@ -709,3 +709,58 @@ def test_main_bot_events_are_readable_and_registration_persists_in_main_state(tm
     assert status==200 and result["status"]=="registered"
     assert bot.EVENTS_HUB["miniapp_registrations"]["ev-main-1"]["42"]["status"]=="registered"
     assert bot.saved==1
+
+
+
+def test_base_user_role_is_idempotent_and_legacy_duplicates_are_retired(tmp_path):
+    db_path=tmp_path/"ecosystem.sqlite3"
+    store=EcosystemStore(db_path)
+
+    for _ in range(5):
+        store.ensure_user(71,"member","City member")
+
+    with store._db() as db:
+        db.execute("UPDATE passports SET xp_balance=118 WHERE telegram_id=71")
+        db.execute("DROP INDEX roles_one_active_global_user")
+        db.execute("DELETE FROM schema_migrations WHERE version=3")
+        for grant_id in ("legacy-user-role-1","legacy-user-role-2"):
+            db.execute(
+                "INSERT INTO roles VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
+                (grant_id,71,"user","global","","[\"view\",\"create\"]",0,
+                 "system registration","2026-12-01T10:00:00Z",None),
+            )
+        db.execute(
+            "INSERT INTO roles VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
+            ("organizer-role",71,"organizer","event","event-71",'["view"]',42,
+             "event organizer","2026-12-02T10:00:00Z",None),
+        )
+
+    repaired=EcosystemStore(db_path)
+    for _ in range(3):
+        repaired.ensure_user(71,"member","City member")
+
+    visible=repaired.user_roles(71)
+    assert sum(row["role"]=="user" for row in visible)==1
+    assert any(row["role"]=="organizer" and row["scope_id"]=="event-71" for row in visible)
+    with repaired._db() as db:
+        xp=db.execute("SELECT xp_balance FROM passports WHERE telegram_id=71").fetchone()[0]
+        active=db.execute(
+            "SELECT count(*) FROM roles WHERE telegram_id=71 AND role='user' AND scope_type='global' "
+            "AND scope_id='' AND revoked_at IS NULL"
+        ).fetchone()[0]
+        retired=db.execute(
+            "SELECT count(*) FROM roles WHERE telegram_id=71 AND role='user' AND revoked_at IS NOT NULL"
+        ).fetchone()[0]
+        audits=db.execute(
+            "SELECT count(*) FROM audit_log WHERE action='role.duplicate_retired'"
+        ).fetchone()[0]
+        index=db.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='roles_one_active_global_user'"
+        ).fetchone()[0]
+        versions={int(row[0]) for row in db.execute("SELECT version FROM schema_migrations")}
+    assert xp==118
+    assert active==1
+    assert retired==2
+    assert audits==2
+    assert index==1
+    assert {2,3}.issubset(versions)
