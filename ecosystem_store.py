@@ -20,7 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+BASE_SCHEMA_VERSION = 2
 ROLES = {"user", "contributor", "verified_creator", "campaign_partner",
          "organizer", "venue_manager", "partner_manager", "moderator", "admin", "owner"}
 PERMISSIONS = {"view", "create", "edit", "publish", "archive", "moderate", "export",
@@ -32,6 +33,8 @@ CONTRIBUTION_TYPES = {"photo", "note", "condition", "correction", "place_suggest
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "storage_migrations" / "002_ecosystem.sql"
 SCHEMA = SCHEMA_PATH.read_text(encoding="utf-8")
+ROLE_UNIQUENESS_MIGRATION_PATH = Path(__file__).resolve().parent / "storage_migrations" / "003_role_uniqueness.sql"
+ROLE_UNIQUENESS_MIGRATION = ROLE_UNIQUENESS_MIGRATION_PATH.read_text(encoding="utf-8").strip().rstrip(";")
 
 
 def _now() -> str:
@@ -78,18 +81,25 @@ class EcosystemStore:
                         raise RuntimeError(f"incompatible existing {table} table; ecosystem service requires its own fresh database")
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
             versions={int(r[0]) for r in db.execute("SELECT version FROM schema_migrations")}
-            if versions and versions!={SCHEMA_VERSION}:
+            supported_versions={BASE_SCHEMA_VERSION,SCHEMA_VERSION}
+            if versions and not versions.issubset(supported_versions):
                 raise RuntimeError(f"unsupported ecosystem schema version(s): {sorted(versions)}")
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                self._repair_duplicate_base_roles(db)
-                db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (SCHEMA_VERSION, _now()))
-                db.commit()
-            except Exception:
-                db.rollback()
-                raise
+            db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (BASE_SCHEMA_VERSION, _now()))
+            versions={int(r[0]) for r in db.execute("SELECT version FROM schema_migrations")}
+            if SCHEMA_VERSION not in versions:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    self._repair_duplicate_base_roles(db)
+                    db.execute(ROLE_UNIQUENESS_MIGRATION)
+                    db.execute("INSERT INTO schema_migrations VALUES (?,?)", (SCHEMA_VERSION, _now()))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
+            else:
+                db.execute(ROLE_UNIQUENESS_MIGRATION)
 
     def _repair_duplicate_base_roles(self, db: sqlite3.Connection) -> None:
         """Retire repeated system-created global user grants while preserving their audit history."""
@@ -115,11 +125,6 @@ class EcosystemStore:
                 db, 0, "role.duplicate_retired", "role", row["grant_id"],
                 before, {"revoked_at": now, "revoked_by": 0}, reason,
             )
-        db.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS roles_one_active_global_user "
-            "ON roles(telegram_id) WHERE role='user' AND scope_type='global' "
-            "AND scope_id='' AND revoked_at IS NULL"
-        )
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:

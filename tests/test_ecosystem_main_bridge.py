@@ -722,6 +722,7 @@ def test_base_user_role_is_idempotent_and_legacy_duplicates_are_retired(tmp_path
     with store._db() as db:
         db.execute("UPDATE passports SET xp_balance=118 WHERE telegram_id=71")
         db.execute("DROP INDEX roles_one_active_global_user")
+        db.execute("DELETE FROM schema_migrations WHERE version=3")
         for grant_id in ("legacy-user-role-1","legacy-user-role-2"):
             db.execute(
                 "INSERT INTO roles VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
@@ -756,8 +757,10 @@ def test_base_user_role_is_idempotent_and_legacy_duplicates_are_retired(tmp_path
         index=db.execute(
             "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='roles_one_active_global_user'"
         ).fetchone()[0]
+        versions={int(row[0]) for row in db.execute("SELECT version FROM schema_migrations")}
     assert xp==118
     assert active==1
     assert retired==2
     assert audits==2
     assert index==1
+    assert {2,3}.issubset(versions)
