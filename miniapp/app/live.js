@@ -53,6 +53,10 @@
   const XP_LABELS = {
     PASSPORT_CREATED:'Паспорт создан',
     REFERRAL_JOIN:'Приглашён новый участник',
+    BTN_MAIN_MENU:'Открыто главное меню', BTN_FOOD:'Открыт раздел «Где поесть»',
+    BTN_LOCATIONS:'Открыт раздел «Локации»', BTN_ROUTES:'Открыт раздел «Маршруты»',
+    BTN_EVENTS:'Открыта афиша событий', NEARBY_FOOD:'Поиск заведений рядом',
+    GEO_FIND:'Поиск рядом с тобой', BOOK_PURCHASED:'Покупка книги подтверждена',
     REFERRAL_ALIVE_7D:'Приглашённый участник проявил активность',
     CLUB_APPLY:'Заявка на вступление отправлена',
     CLUB_PAID_YEAR:'Годовое членство оформлено',
@@ -133,7 +137,7 @@
     return `${header('История','CITY PASSPORT · АКТИВНОСТЬ')}<section class="live-panel"><h2>Действия и XP</h2>${items.length?items.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.sub?' · ':''}${esc(date(x.date))}</small></div><strong>${esc(x.value)}</strong></article>`).join(''):empty('Пока нет записей. Баллы появляются за подтверждённые действия в городе.')}</section>`;
   }
   function eventsView(){
-    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${Number(e.registered_count||0)} участников · ${esc(registrationModeLabel(e.registration_mode))}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(registrationLabel(e.my_registration))}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}" ${state.passport?.consent_geo?'':'disabled'}>GPS-отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
+    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${e.capacity!==null&&e.capacity!==undefined?`Занято ${Number(e.registered_count||0)} из ${Number(e.capacity)} мест`:`Участников: ${Number(e.registered_count||0)}`} · ${esc(registrationModeLabel(e.registration_mode))}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(registrationLabel(e.my_registration))}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}" ${state.passport?.consent_geo?'':'disabled'}>GPS-отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
   }
   function routesView(){
     const allowed=Boolean(state.passport&&state.passport.consent_geo);
@@ -153,29 +157,26 @@
         <label>К какой карточке относится предложение<select id="contribution-entity-id">${contributionTargetOptions('location')}</select></label>
         <label>Тип материала<select id="contribution-kind"><option value="note">Заметка</option><option value="photo">Фотоматериал</option><option value="condition">Состояние / доступность</option><option value="correction">Исправление информации</option><option value="place_suggestion">Предложить новую локацию</option><option value="route_suggestion">Предложить маршрут</option></select></label>
         <label>Текст или описание<textarea id="contribution-text" maxlength="2500" placeholder="Подробности, адрес, ориентир, уточнение или описание маршрута"></textarea></label>
-        <label>Публичная HTTPS-ссылка на фото (необязательно)<input id="contribution-photo-url" type="url" maxlength="800" placeholder="https://…"></label>
+        <label>Ссылка на фотографию (необязательно)<input id="contribution-photo-url" type="url" maxlength="800" placeholder="Ссылка на фото"></label>
         <label class="live-check"><input id="contribution-public" type="checkbox" ${canPublic?'':'disabled'}> Разрешаю показать материал публично после модерации</label>
         <button class="live-button" data-action="submit-contribution">Отправить</button>
       </section>
       <section class="live-panel"><h2>История моих предложений</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(contributionLabel(c.contribution_type))} · ${esc(entityLabel(c.entity_type))}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(moderationLabel(c.moderation_status))}</span></article>`).join(''):empty('Пока предложений нет.')}</section>`;
   }
   function settingsView(){
-    if(state.eraseResult)return `${header('Запрос обработан','ПРИВАТНОСТЬ · ПОДТВЕРЖДЕНИЕ')}`+
-      `<section class="live-panel"><h2>Данные обработаны</h2><p>${esc(state.eraseResult.message||'Запрос на удаление персональных данных выполнен.')}</p><small class="live-muted">Статус: ${esc(state.eraseResult.status||'processed')}. Исторический учёт членства может сохраняться обезличенно, если это требуется.</small></section>`;
-    const p=state.passport;if(!p)return empty('Загружаю настройки…');
+    if(state.eraseResult){
+      return `${header('Запрос обработан','ПРИВАТНОСТЬ · ПОДТВЕРЖДЕНИЕ')}
+        <section class="live-panel"><h2>Данные обработаны</h2><p>${esc(state.eraseResult.message||'Запрос на удаление персональных данных выполнен.')}</p><small class="live-muted">Исторический учёт членства может сохраняться обезличенно, если это требуется.</small></section>`;
+    }
+    const p=state.passport;
+    if(!p)return empty('Загружаю настройки…');
     const toggle=(key,label,desc)=>`<label class="privacy-row"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" data-privacy="${key}" ${p[key]?'checked':''}></label>`;
     return `${header('Приватность','НАСТРОЙКИ · ТВОЙ ВЫБОР')}
       <section class="live-panel"><h2>Согласия</h2>${toggle('public_profile','Публичный профиль','Показывать ограниченную карточку. Telegram ID и XP скрыты.')}${toggle('consent_geo','Геолокация','Разрешить GPS-проверку рядом с опубликованной точкой.')}${toggle('consent_public_content','Публичные материалы','Разрешить публикацию только после модерации.')}${toggle('consent_notifications','Уведомления','Разрешить сервисные уведомления.')}</section>
-      <section class="live-panel"><h2>Мои данные</h2><p class="live-muted">Выгрузка включает паспорт, историю XP, отметки, заявки, роли, рефералы и историю участия. Координаты будут включены в личную выгрузку только для собственных GPS-отметок.</p><button class="live-button secondary" data-action="export-data">Подготовить личную выгрузку</button>
-        ${state.dataExport?`<label>Личная выгрузка JSON<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать JSON</button>`:''}
+      <section class="live-panel"><h2>Мои данные</h2><p class="live-muted">Можно подготовить копию паспорта, истории активности, заявок и участия.</p><button class="live-button secondary" data-action="export-data">Подготовить личную выгрузку</button>
+        ${state.dataExport?`<label>Личная выгрузка<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать</button>`:''}
       </section>
-      ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует бухгалтерский учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
-    return `${header('Приватность','НАСТРОЙКИ · ТВОЙ ВЫБОР')}
-      <section class="live-panel"><h2>Согласия</h2>${toggle('public_profile','Публичный профиль','Показывать ограниченную карточку. Telegram ID и XP скрыты.')}${toggle('consent_geo','Геолокация','Разрешить GPS-проверку рядом с опубликованной точкой.')}${toggle('consent_public_content','Публичные материалы','Разрешить публикацию только после модерации.')}${toggle('consent_notifications','Уведомления','Разрешить сервисные уведомления.')}</section>
-      <section class="live-panel"><h2>Мои данные</h2><p class="live-muted">Выгрузка включает паспорт, историю XP, отметки, заявки, роли, рефералы и историю участия. Координаты будут включены в личную выгрузку только для собственных GPS-отметок.</p><button class="live-button secondary" data-action="export-data">Подготовить личную выгрузку</button>
-        ${state.dataExport?`<label>Личная выгрузка JSON<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать JSON</button>`:''}
-      </section>
-      ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует бухгалтерский учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
+      ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
     `;
   }
   function creatorView(){
