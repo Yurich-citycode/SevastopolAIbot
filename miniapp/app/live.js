@@ -86,8 +86,28 @@
     pending:'На рассмотрении', approved:'Принято', rejected:'Отклонено', hidden:'Скрыто'
   };
   const roleLabel = role => ROLE_LABELS[String(role||'user')] || 'Житель';
-  const membershipLabel = value => ({none:'Без членства',basic:'Базовое членство',founders:'Основатель'})[value] || 'Без членства';
+  const membershipLabel = value => ({none:'Без членства',basic:'Базовое членство',founder:'Основатель',founders:'Основатель'})[value] || 'Без членства';
   const entityLabel = value => ENTITY_LABELS[String(value||'').toLowerCase()] || 'Объект города';
+  const entityName = (type,id) => {
+    const key=String(id||'');
+    if(!key)return entityLabel(type);
+    if(type==='event'){
+      const match=state.events.find(x=>String(x.event_id)===key);
+      if(match)return match.title;
+    }
+    if(type==='route'){
+      const match=state.routes.find(x=>String(x.route_id)===key);
+      if(match)return match.title;
+    }
+    if(type==='route_point'){
+      for(const route of state.routes){
+        const point=(route.points||[]).find(x=>String(x.point_id)===key);
+        if(point)return `${point.title} · ${route.title}`;
+      }
+    }
+    const match=state.checkinTargets.find(x=>x.entity_type===type&&String(x.entity_id)===key);
+    return match?.title || entityLabel(type);
+  };
   const contributionLabel = value => CONTRIBUTION_LABELS[String(value||'')] || 'Материал';
   const moderationLabel = value => MODERATION_LABELS[String(value||'')] || 'На рассмотрении';
   const activityLabel = value => XP_LABELS[String(value||'')] || 'Активность в городе';
@@ -125,12 +145,12 @@
     const items=[
       ...(state.activity.xp||[]).map(x=>({
         type:'xp',date:x.occurred_at,title:activityLabel(x.event_type),
-        sub:x.entity_type?entityLabel(x.entity_type):'',
+        sub:x.entity_type?entityName(x.entity_type,x.entity_id):'',
         value:`${x.amount>0?'+':''}${x.amount} XP`
       })),
       ...(state.activity.checkins||[]).map(x=>({
         type:'check',date:x.occurred_at,title:checkinTitle(x.status),
-        sub:[entityLabel(x.entity_type),checkinMethodLabel(x.method)].filter(Boolean).join(' · '),
+        sub:[entityName(x.entity_type,x.entity_id),checkinMethodLabel(x.method)].filter(Boolean).join(' · '),
         value:x.distance_m==null?'':`${x.distance_m} м`
       }))
     ].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
@@ -142,11 +162,11 @@
   function routesView(){
     const allowed=Boolean(state.passport&&state.passport.consent_geo);
     const canManage=['admin','owner'].includes(state.me?.role);
-    return `${header('Маршруты','ГОРОД · ПРОГРЕСС И GPS')}<section class="live-panel"><p class="live-muted">Отметка по точке доступна только при включённом согласии на геолокацию. Расстояние проверяет сервер; XP начисляется только по действующим правилам бота.</p>${state.routes.length?state.routes.map(r=>`<article class="live-event"><div><b>${esc(r.title)}</b><small>${esc(r.length)} ${r.difficulty?`· ${esc(r.difficulty)}`:''} · ${Number(r.progress?.points_done||0)} из ${Number(r.progress?.points_total||0)} точек</small>${r.points?.length?r.points.map(p=>`<small>${p.visited?'✅':'⬜'} ${esc(p.title)}${p.mandatory?'':' · необязательная'}</small>`).join(''):empty('Для маршрута пока нет опубликованных точек RoutePoints.')}</div><div class="live-actions">${r.points?.filter(p=>!p.visited).map(p=>`<button class="live-button secondary" data-action="route-checkin" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>📍 ${esc(p.title)}</button>${p.qr_available?`<button class="live-button secondary" data-action="route-qr" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>Сканировать QR</button>`:''}${canManage?(p.qr_available?`<button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(p.qr_id)}">Отозвать QR</button>`:`<button class="live-button secondary" data-action="route-qr-issue" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}">Создать QR на 10 минут</button>`):''}`).join('')||''}</div></article>`).join(''):empty('Маршруты пока не загружены.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>${state.routeQr?`<section class="live-panel"><h2>QR-код точки</h2><img class="live-qr" alt="QR для отметки маршрута" src="${state.routeQr.image}"><small class="live-muted">Действует до ${esc(date(state.routeQr.expires_at))}. Код не выдаёт XP сам по себе — отметка всё равно требует GPS у точки.</small><button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(state.routeQr.qr_id)}">Отозвать QR</button></section>`:''}`;
+    return `${header('Маршруты','ГОРОД · ПРОГРЕСС И GPS')}<section class="live-panel"><p class="live-muted">Отметка по точке доступна только при включённом согласии на геолокацию. Расстояние проверяет сервер; XP начисляется только по действующим правилам бота.</p>${state.routes.length?state.routes.map(r=>`<article class="live-event"><div><b>${esc(r.title)}</b><small>${esc(r.length)} ${r.difficulty?`· ${esc(r.difficulty)}`:''} · ${Number(r.progress?.points_done||0)} из ${Number(r.progress?.points_total||0)} точек</small>${r.points?.length?r.points.map(p=>`<small>${p.visited?'✅':'⬜'} ${esc(p.title)}${p.mandatory?'':' · необязательная'}</small>`).join(''):empty('Для этого маршрута пока не добавлены точки посещения.')}</div><div class="live-actions">${r.points?.filter(p=>!p.visited).map(p=>`<button class="live-button secondary" data-action="route-checkin" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>📍 ${esc(p.title)}</button>${p.qr_available?`<button class="live-button secondary" data-action="route-qr" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}" ${allowed?'':'disabled'}>Сканировать QR</button>`:''}${canManage?(p.qr_available?`<button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(p.qr_id)}">Отозвать QR</button>`:`<button class="live-button secondary" data-action="route-qr-issue" data-route="${esc(r.route_id)}" data-id="${esc(p.point_id)}">Создать QR на 10 минут</button>`):''}`).join('')||''}</div></article>`).join(''):empty('Маршруты пока не загружены.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>${state.routeQr?`<section class="live-panel"><h2>QR-код точки</h2><img class="live-qr" alt="QR для отметки маршрута" src="${state.routeQr.image}"><small class="live-muted">Действует до ${esc(date(state.routeQr.expires_at))}. Код не выдаёт XP сам по себе — отметка всё равно требует GPS у точки.</small><button class="live-button secondary" data-action="route-qr-revoke" data-qr-id="${esc(state.routeQr.qr_id)}">Отозвать QR</button></section>`:''}`;
   }
   function checkinsView(){
     const allowed=Boolean(state.passport&&state.passport.consent_geo);
-    return `${header('Отметиться рядом','ЛОКАЦИИ · МЕСТА')}<section class="live-panel"><p class="live-muted">GPS передаётся только после твоего согласия. Для check-in сервер проверит расстояние до опубликованной точки. Отметка не выдаёт XP.</p>${state.checkinTargets.length?state.checkinTargets.map(t=>`<article class="live-event"><div><b>${esc(t.title)}</b><small>${esc(t.category||'Локация')}${t.address?` · ${esc(t.address)}`:''}</small></div><div class="live-actions"><button class="live-button secondary" data-action="geo-checkin" data-type="${esc(t.entity_type)}" data-id="${esc(t.entity_id)}" ${allowed?'':'disabled'}>📍 Отметиться</button></div></article>`).join(''):empty('Пока нет опубликованных точек с координатами.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>`;
+    return `${header('Отметиться рядом','ЛОКАЦИИ · МЕСТА')}<section class="live-panel"><p class="live-muted">Геолокация используется только после твоего согласия. Сервер проверит расстояние до опубликованной точки. Эта отметка не начисляет XP.</p>${state.checkinTargets.length?state.checkinTargets.map(t=>`<article class="live-event"><div><b>${esc(t.title)}</b><small>${esc(t.category||'Локация')}${t.address?` · ${esc(t.address)}`:''}</small></div><div class="live-actions"><button class="live-button secondary" data-action="geo-checkin" data-type="${esc(t.entity_type)}" data-id="${esc(t.entity_id)}" ${allowed?'':'disabled'}>📍 Отметиться</button></div></article>`).join(''):empty('Пока нет опубликованных точек с координатами.')}${allowed?'':`<button class="live-button secondary" data-page="settings">Включить геолокацию в настройках</button>`}</section>`;
   }
   function contributionView(){
     const canPublic=state.passport&&state.passport.consent_public_content;
@@ -161,7 +181,7 @@
         <label class="live-check"><input id="contribution-public" type="checkbox" ${canPublic?'':'disabled'}> Разрешаю показать материал публично после модерации</label>
         <button class="live-button" data-action="submit-contribution">Отправить</button>
       </section>
-      <section class="live-panel"><h2>История моих предложений</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(contributionLabel(c.contribution_type))} · ${esc(entityLabel(c.entity_type))}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(moderationLabel(c.moderation_status))}</span></article>`).join(''):empty('Пока предложений нет.')}</section>`;
+      <section class="live-panel"><h2>История моих предложений</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(contributionLabel(c.contribution_type))} · ${esc(entityName(c.entity_type,c.entity_id))}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(moderationLabel(c.moderation_status))}</span></article>`).join(''):empty('Пока предложений нет.')}</section>`;
   }
   function settingsView(){
     if(state.eraseResult){
@@ -207,7 +227,7 @@
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
     const links=[['routes','Маршруты','Точки, посещения и прогресс'],['checkins','Отметиться рядом','Опубликованные локации и места'],['partners','Партнёры города','Проверенные заведения'],['perks','Привилегии','Условия партнёров'],['contribute','Мои вклады','Предложения и история проверки'],['creator','Автор / партнёр','Заявка на участие в развитии города']];
     if(roles.has('verified_creator')||roles.has('campaign_partner')||roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['growth','Реферальные кампании','Ссылки, атрибуция и подтверждённые действия']);
-    if(roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['workspace','Кабинет роли','События и объекты в назначенном scope']);
+    if(roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['workspace','Кабинет роли','События, заведения и назначенные объекты']);
     if(roles.has('owner')||roles.has('admin'))links.push(['admin','Администрирование','Очередь модерации и контроль доступа']);
     return `${header('Разделы','CITY PASSPORT · ЭКОСИСТЕМА')}<section class="live-panel">${links.map(([id,title,desc])=>`<button class="live-menu-item" data-page="${id}"><b>${title}</b><small>${desc}</small><span>Открыть →</span></button>`).join('')}</section>`;
   }
@@ -227,18 +247,18 @@
     if(roles.has('partner_manager')||roles.has('venue_manager')||roles.has('owner')||roles.has('admin'))kinds.push(['partner','Партнёрская']);
     if(roles.has('organizer')||roles.has('owner')||roles.has('admin'))kinds.push(['event','Событийная']);
     if(roles.has('owner')||roles.has('admin'))kinds.push(['general','Общая']);
-    return extraView('growth','Реферальные кампании','ATTRIBUTION · QUALIFIED ACTIONS',d=>`<section class="live-panel"><h2>Создать кампанию</h2>
+    return extraView('growth','Реферальные кампании','ПРИГЛАШЕНИЯ · УЧАСТИЕ',d=>`<section class="live-panel"><h2>Создать кампанию</h2>
       <label>Тип кампании<select id="campaign-kind">${kinds.map(([v,t])=>`<option value="${v}">${t}</option>`).join('')}</select></label>
       <label>Тип области<select id="campaign-scope"><option value="global">Глобальная</option><option value="venue">Заведение</option><option value="event">Событие</option><option value="location">Локация</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option><option value="venue_branch">Филиал</option></select></label>
       <label>ID области (для ограниченной кампании)<input id="campaign-scope-id" maxlength="128" placeholder="ID заведения, события или точки"></label>
       <label>Начало (местное время)<input id="campaign-start" type="datetime-local"></label>
       <label>Окончание (местное время)<input id="campaign-end" type="datetime-local"></label>
       <label>Что засчитывается<select id="campaign-qualification"><option value="geo_checkin">Подтверждённый гео-чек-ин</option><option value="event_attended">Подтверждённое посещение события</option><option value="approved_contribution">Одобренный вклад</option></select></label>
-      ${canReward?`<div class="live-row"><label>XP пригласившему<input id="campaign-inviter-xp" type="number" min="0" max="10000" value="0"></label><label>XP приглашённому<input id="campaign-invitee-xp" type="number" min="0" max="10000" value="0"></label></div>`:'<p class="live-muted">У этой роли нет права issue_reward. Кампанию можно создать без XP-наград; выдача наград требует отдельного разрешения в конкретной области.</p>'}
-      <p class="live-muted">Переход по ссылке и команда /start не дают XP. Награда начисляется только после подтверждённого действия и записывается в основной паспорт каждого участника.</p>
+      ${canReward?`<div class="live-row"><label>XP пригласившему<input id="campaign-inviter-xp" type="number" min="0" max="10000" value="0"></label><label>XP приглашённому<input id="campaign-invitee-xp" type="number" min="0" max="10000" value="0"></label></div>`:'<p class="live-muted">Для этой роли начисление баллов недоступно. Кампанию можно создать без награды; начисление требует отдельного разрешения.</p>'}
+      <p class="live-muted">Сам переход по ссылке не приносит баллы. Награда начисляется после подтверждённого действия и записывается в паспорт каждого участника.</p>
       <label>Лимит приглашений (необязательно)<input id="campaign-max-uses" type="number" min="1" placeholder="Без лимита"></label>
       <button class="live-button" data-action="create-campaign" ${kinds.length?'':'disabled'}>Создать кампанию</button>
-      <p class="live-muted">Сам переход по ссылке и команда /start не дают XP. Атрибуция фиксируется отдельно, награда возможна только после выбранного подтверждённого действия.</p>
+      <p class="live-muted">Каждое приглашение учитывается отдельно. Награда возможна только после выбранного подтверждённого действия.</p>
       ${state.createdCampaign?`<div class="live-alert"><b>Кампания создана</b><br>Код: <code>${esc(state.createdCampaign.code)}</code><br><a href="${esc(state.createdCampaign.deep_link)}">${esc(state.createdCampaign.deep_link)}</a></div>`:''}
       </section><section class="live-panel"><h2>Мои кампании</h2>${d.campaigns.length?d.campaigns.map(c=>`<article class="live-event"><div><b>${esc(c.code)} · ${esc(c.kind)}</b><small>${esc(c.qualification_event)} · ${esc(date(c.ends_at))}</small></div><span class="live-chip">использовано ${c.uses}</span></article>`).join(''):empty('Активных кампаний нет.')}</section><section class="live-panel"><h2>Реферальный путь</h2>${Object.entries(d.referrals||{}).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')||empty('Атрибуций пока нет.')}</section>`);
   }
@@ -246,7 +266,7 @@
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
     const canManageVenue=roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin');
     const canOrganize=roles.has('organizer')||roles.has('owner')||roles.has('admin');
-    return extraView('workspace','Кабинет роли','WORKSPACE · НАЗНАЧЕННЫЕ ОБЪЕКТЫ',d=>{
+    return extraView('workspace','Кабинет роли','ЗАВЕДЕНИЯ · СОБЫТИЯ · ДОСТУП',d=>{
       const venues=d.workspace.filter(x=>x.venue_id);
       const events=d.workspace.filter(x=>x.event_id);
       return `
@@ -313,7 +333,7 @@
       `;
     });
   }
-  function adminView(){return extraView('admin','Администрирование','RBAC · MODERATION · AUDIT',d=>`<section class="live-panel"><h2>Сводка</h2>${Object.entries(d.summary).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')}</section>
+  function adminView(){return extraView('admin','Администрирование','ПРАВА ДОСТУПА · МОДЕРАЦИЯ',d=>`<section class="live-panel"><h2>Сводка</h2>${Object.entries(d.summary).map(([k,v])=>`<div class="live-row"><span>${esc(k)}</span><b>${Number(v)}</b></div>`).join('')}</section>
     <section class="live-panel"><h2>Заведения на проверке</h2>${(d.venueQueue?.venues||[]).map(v=>`<article class="live-event"><div><b>${esc(v.title)}</b><small>${esc(v.venue_id)} · владелец ${esc(v.owner_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-venue" data-kind="venue" data-id="${esc(v.venue_id)}" data-approve="1">Проверить и опубликовать</button><button class="live-button secondary" data-action="review-venue" data-kind="venue" data-id="${esc(v.venue_id)}" data-approve="0">В архив</button></div></article>`).join('')||empty('Черновиков заведений нет.')}
     <h2>Филиалы на проверке</h2>${(d.venueQueue?.branches||[]).map(b=>`<article class="live-event"><div><b>${esc(b.title)}</b><small>${esc(b.address)} · ${esc(b.branch_id)} · ${esc(b.venue_id)}</small></div><div class="live-actions"><button class="live-button" data-action="review-venue" data-kind="branch" data-id="${esc(b.branch_id)}" data-approve="1">Опубликовать</button><button class="live-button secondary" data-action="review-venue" data-kind="branch" data-id="${esc(b.branch_id)}" data-approve="0">В архив</button></div></article>`).join('')||empty('Черновиков филиалов нет.')}</section>
     <section class="live-panel"><h2>Материалы на проверке</h2>${d.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_id)}</b><small>${esc(c.text_content)}</small></div><div class="live-actions"><button class="live-button" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="1">Принять</button><button class="live-button secondary" data-action="moderate" data-id="${esc(c.contribution_id)}" data-approve="0">Отклонить</button></div></article>`).join('')||empty('Очередь пуста.')}</section>
