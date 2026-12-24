@@ -19,8 +19,8 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const date = v => v ? new Date(v).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}) : '—';
   const api = async (path, body) => {
-    if (!initData) throw new Error('Откройте паспорт через кнопку Telegram Mini App: данные пользователя не подтверждены.');
-    if (!apiBase) throw new Error('API Mini App не настроен. Нужен HTTPS API origin Вадика в GitHub Pages → Actions variables.');
+    if (!initData) throw new Error('Открой паспорт через кнопку в Telegram.');
+    if (!apiBase) throw new Error('Сервис паспорта временно недоступен. Попробуй позже.');
     const response = await fetch(new URL(path,apiBase).toString(),{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-Telegram-Init-Data':initData},body:body?JSON.stringify(body):undefined,cache:'no-store'});
     const result=await response.json().catch(()=>({ok:false,error:'Ответ сервера не разобран'}));
     if (!response.ok || result.ok===false) throw new Error(result.error || `Ошибка ${response.status}`);
@@ -41,23 +41,99 @@
   const nav=[['passport','Паспорт'],['activity','Активность'],['events','События'],['more','Разделы'],['settings','Приватность']];
   const header=(title,sub='CITY CODE · СЕВАСТОПОЛЬ')=>`<header class="live-head"><div class="live-brand"><i></i>${sub}</div><h1>${title}</h1></header>`;
   const empty=(text)=>`<div class="live-empty">${esc(text)}</div>`;
+  const ROLE_LABELS = {
+    user:'Житель', contributor:'Участник сообщества', verified_creator:'Подтверждённый автор',
+    campaign_partner:'Партнёр кампании', organizer:'Организатор', venue_manager:'Представитель заведения',
+    partner_manager:'Менеджер партнёров', moderator:'Модератор', admin:'Администратор', owner:'Владелец'
+  };
+  const ROLE_SCOPE_LABELS = {
+    global:'вся экосистема', venue:'заведение', venue_branch:'филиал',
+    event:'событие', location:'локация', route:'маршрут', route_point:'точка маршрута'
+  };
+  const XP_LABELS = {
+    PASSPORT_CREATED:'Паспорт создан',
+    REFERRAL_JOIN:'Приглашён новый участник',
+    REFERRAL_ALIVE_7D:'Приглашённый участник проявил активность',
+    CLUB_APPLY:'Заявка на вступление отправлена',
+    CLUB_PAID_YEAR:'Годовое членство оформлено',
+    PLACE_ACCEPTED:'Предложенное место добавлено',
+    PLACE_FIX_ACCEPTED:'Исправление информации принято',
+    ROUTE_ACCEPTED:'Маршрут добавлен',
+    REVIEW_ACCEPTED:'Отзыв принят',
+    EVENT_CHECKIN:'Посещение события подтверждено',
+    MEMBER_REFERRAL_PAID:'Приглашённый участник оформил членство',
+    PARTNER_NODE_CONNECTED:'Партнёр подключён',
+    PARTNER_NODE_30D:'Активность партнёра подтверждена',
+    CITYCODE_GRANT_UNLOCKED:'Открыт доступ к CITY CODE',
+    CFA_CALL:'Выполнено действие с ЦФА',
+    QUALIFIED_REFERRAL_INVITER:'Бонус за приглашённого участника',
+    QUALIFIED_REFERRAL_INVITEE:'Бонус за участие по приглашению',
+    GEO_CHECKIN:'Посещение подтверждено'
+  };
+  const ENTITY_LABELS = {
+    location:'Локация', venue_branch:'Заведение', route:'Маршрут',
+    route_point:'Точка маршрута', event:'Событие', venue:'Партнёр'
+  };
+  const CONTRIBUTION_LABELS = {
+    photo:'Фотоматериал', note:'Заметка', condition:'Состояние места',
+    correction:'Исправление', place_suggestion:'Новое место', route_suggestion:'Новый маршрут'
+  };
+  const MODERATION_LABELS = {
+    pending:'На рассмотрении', approved:'Принято', rejected:'Отклонено', hidden:'Скрыто'
+  };
+  const roleLabel = role => ROLE_LABELS[String(role||'user')] || 'Житель';
+  const membershipLabel = value => ({none:'Без членства',basic:'Базовое членство',founders:'Основатель'})[value] || 'Без членства';
+  const entityLabel = value => ENTITY_LABELS[String(value||'').toLowerCase()] || 'Объект города';
+  const contributionLabel = value => CONTRIBUTION_LABELS[String(value||'')] || 'Материал';
+  const moderationLabel = value => MODERATION_LABELS[String(value||'')] || 'На рассмотрении';
+  const activityLabel = value => XP_LABELS[String(value||'')] || 'Активность в городе';
+  const checkinTitle = value => value==='accepted'?'Отметка подтверждена':value==='rejected'?'Отметка не подтверждена':'Отметка';
+  const checkinMethodLabel = value => ({gps:'GPS',qr:'QR-код',bot:'В боте',organizer_confirm:'Подтверждение организатора',employee_confirm:'Подтверждение сотрудника'})[String(value||'')] || 'Проверка посещения';
+  const registrationLabel = value => ({registered:'Запись подтверждена',requested:'Заявка отправлена',cancelled:'Запись отменена',attended:'Посещение подтверждено',no_show:'Неявка'})[String(value||'')] || 'Статус записи';
+  const registrationModeLabel = value => ({open:'Свободная запись',request:'По заявке',request_only:'По заявке',closed:'Запись закрыта'})[String(value||'')] || 'Запись';
+  const contributionTargets = type => {
+    if(type==='event') return state.events.map(x=>({id:x.event_id,title:x.title,detail:x.address||''}));
+    if(type==='location'||type==='venue_branch') return state.checkinTargets.filter(x=>x.entity_type===type).map(x=>({id:x.entity_id,title:x.title,detail:x.address||x.category||''}));
+    if(type==='route') return state.routes.map(x=>({id:x.route_id,title:x.title,detail:x.length||''}));
+    if(type==='route_point') return state.routes.flatMap(r=>(r.points||[]).map(p=>({id:p.point_id,title:p.title,detail:r.title})));
+    return [];
+  };
+  const contributionTargetOptions = type => {
+    const rows=contributionTargets(type);
+    const label=rows.length?'Выбери объект':'Опубликованных объектов пока нет';
+    return `<option value="">${label} (для нового предложения можно оставить пустым)</option>`+
+      rows.map(x=>`<option value="${esc(x.id)}">${esc(x.title)}${x.detail?' · '+esc(x.detail):''}</option>`).join('');
+  };
   function passportView(){
     const p=state.passport,m=state.me;if(!p||!m)return empty('Загружаю паспорт…');
     const progress=m.progress?m.progress.percent:0;
+    const extraRoles=(m.roles||[]).filter(r=>r.role!=='user');
+    const roleItems=extraRoles.map(r=>`<span class="live-chip">${esc(roleLabel(r.role))} · ${esc(ROLE_SCOPE_LABELS[r.scope_type]||'по назначенному объекту')}</span>`).join('');
     return `${header('Твой паспорт')}
-      <section class="live-card passport-card"><div class="live-label">CITY PASSPORT</div><div class="passport-id">${esc(p.passport_id)}</div><div class="passport-name">${esc(p.display_name||'Житель города')}</div><div class="passport-rank">${esc(m.rank)}</div><div class="passport-xp"><b>${Number(m.xp).toLocaleString('ru-RU')}</b><span>XP · не деньги и не токен</span></div><div class="live-progress"><i style="width:${progress}%"></i></div><div class="live-meta"><span>Уровень ${m.level}</span><span>${esc(m.membership==='none'?'Без членства':m.membership)}</span></div></section>
-      <section class="live-panel"><div class="live-row"><span>Telegram-профиль</span><b>подтверждён</b></div><div class="live-row"><span>Дата создания</span><b>${esc(date(p.created_at))}</b></div><div class="live-row"><span>Роль</span><b>${esc(m.role)}</b></div><div class="live-row"><span>Срок членства</span><b>${esc(p.membership_until?date(p.membership_until):'—')}</b></div></section>
-      ${m.membership!=='none'?`<section class="live-panel"><h2>Пропуск CITY CODE</h2><p class="live-muted">Покажи одноразовый QR сотруднику партнёра для подтверждения привилегии. Код действует 2 минуты и не содержит XP или финансового баланса.</p><button class="live-button" data-action="show-member-pass">Показать QR-пропуск</button>${state.memberPass?`<img class="live-qr" alt="Временный пропуск CITY CODE" src="${state.memberPass.image}"><small class="live-muted">Действует до ${esc(date(state.memberPass.expires_at))}</small>`:''}</section>`:''}
+      <section class="live-card passport-card"><div class="live-label">CITY PASSPORT</div><div class="passport-id">${esc(p.passport_id)}</div><div class="passport-name">${esc(p.display_name||'Житель города')}</div><div class="passport-rank">${esc(m.rank)}</div><div class="passport-xp"><b>${Number(m.xp).toLocaleString('ru-RU')}</b><span>XP</span></div><div class="live-progress"><i style="width:${progress}%"></i></div><div class="live-meta"><span>Уровень ${m.level}</span><span>${esc(membershipLabel(m.membership))}</span></div></section>
+      <section class="live-panel"><div class="live-row"><span>Telegram-профиль</span><b>подтверждён</b></div><div class="live-row"><span>Дата создания</span><b>${esc(date(p.created_at))}</b></div><div class="live-row"><span>Роль</span><b>${esc(roleLabel(m.role))}</b></div><div class="live-row"><span>Срок членства</span><b>${esc(p.membership_until?date(p.membership_until):'—')}</b></div></section>
+      ${m.membership!=='none'?`<section class="live-panel"><h2>Пропуск CITY CODE</h2><p class="live-muted">Покажи одноразовый QR сотруднику партнёра для подтверждения привилегии. Код действует 2 минуты.</p><button class="live-button" data-action="show-member-pass">Показать QR-пропуск</button>${state.memberPass?`<img class="live-qr" alt="Временный пропуск CITY CODE" src="${state.memberPass.image}"><small class="live-muted">Действует до ${esc(date(state.memberPass.expires_at))}</small>`:''}</section>`:''}
       <section class="live-panel"><h2>О себе</h2><label>Город<input id="profile-city" maxlength="80" value="${esc(p.profile.city||'')}" placeholder="Севастополь"></label><label>Коротко о себе<textarea id="profile-bio" maxlength="500" placeholder="Что важно знать о тебе">${esc(p.profile.bio||'')}</textarea></label><label>Интересы через запятую<input id="profile-topics" maxlength="300" value="${esc((p.profile.topics||[]).join(', '))}" placeholder="море, история, маршруты"></label><button class="live-button" data-action="save-profile">Сохранить профиль</button></section>
-      <section class="live-panel"><h2>Твои направления</h2><div class="live-chiprow">${(m.roles||[]).map(r=>`<span class="live-chip">${esc(r.role)} · ${esc(r.scope_type==='global'?'везде':r.scope_id)}</span>`).join('')||'<span class="live-chip">user</span>'}</div><p class="live-muted">Ранг, членство и роль учитываются раздельно. Платежей и денежных балансов здесь нет.</p></section>`;
+      <section class="live-panel"><h2>Твои направления</h2><div class="live-chiprow">${roleItems||'<span class="live-muted">Дополнительных ролей пока нет.</span>'}</div></section>`;
   }
   function activityView(){
     if(!state.activity)return empty('Загружаю историю…');
-    const items=[...(state.activity.xp||[]).map(x=>({type:'xp',date:x.occurred_at,title:x.event_type,sub:`${x.entity_type||''} ${x.entity_id||''}`,value:`${x.amount>0?'+':''}${x.amount} XP`})),...(state.activity.checkins||[]).map(x=>({type:'check',date:x.occurred_at,title:`Отметка: ${x.status}`,sub:`${x.entity_type} · ${x.entity_id} · ${x.method}`,value:x.distance_m==null?'':`${x.distance_m} м`}))].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
-    return `${header('История','CITY PASSPORT · АКТИВНОСТЬ')}<section class="live-panel"><h2>Действия и XP</h2>${items.length?items.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.sub)} · ${esc(date(x.date))}</small></div><strong>${esc(x.value)}</strong></article>`).join(''):empty('Пока нет записей. XP появляется за подтверждённые действия по действующим правилам.')}</section>`;
+    const items=[
+      ...(state.activity.xp||[]).map(x=>({
+        type:'xp',date:x.occurred_at,title:activityLabel(x.event_type),
+        sub:x.entity_type?entityLabel(x.entity_type):'',
+        value:`${x.amount>0?'+':''}${x.amount} XP`
+      })),
+      ...(state.activity.checkins||[]).map(x=>({
+        type:'check',date:x.occurred_at,title:checkinTitle(x.status),
+        sub:[entityLabel(x.entity_type),checkinMethodLabel(x.method)].filter(Boolean).join(' · '),
+        value:x.distance_m==null?'':`${x.distance_m} м`
+      }))
+    ].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+    return `${header('История','CITY PASSPORT · АКТИВНОСТЬ')}<section class="live-panel"><h2>Действия и XP</h2>${items.length?items.map(x=>`<article class="live-event"><div><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.sub?' · ':''}${esc(date(x.date))}</small></div><strong>${esc(x.value)}</strong></article>`).join(''):empty('Пока нет записей. Баллы появляются за подтверждённые действия в городе.')}</section>`;
   }
   function eventsView(){
-    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(e.type)} · ${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${Number(e.registered_count||0)}${e.capacity?` / ${Number(e.capacity)}`:''} мест · ${esc(e.registration_mode)}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(e.my_registration)}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}" ${state.passport?.consent_geo?'':'disabled'}>GPS отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
+    return `${header('События','ГОРОД · РЕГИСТРАЦИЯ')}<section class="live-panel"><h2>Опубликованные события</h2>${state.events.length?state.events.map(e=>`<article class="live-event live-event-card"><div><b>${esc(e.title)}</b><small>${esc(date(e.starts_at))}${e.address?` · ${esc(e.address)}`:''}</small><small>${Number(e.registered_count||0)} участников · ${esc(registrationModeLabel(e.registration_mode))}</small></div><div class="live-actions">${e.my_registration==='registered'||e.my_registration==='requested'?`<span class="live-chip">${esc(registrationLabel(e.my_registration))}</span><button class="live-button secondary" data-action="cancel-event" data-id="${esc(e.event_id)}">Отменить</button>`:`<button class="live-button" data-action="register-event" data-id="${esc(e.event_id)}">${e.registration_mode==='request'||e.registration_mode==='request_only'?'Запросить участие':'Записаться'}</button>`}${e.my_registration==='registered'&&['gps','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-checkin" data-id="${esc(e.event_id)}" ${state.passport?.consent_geo?'':'disabled'}>GPS-отметка</button>`:''}${e.my_registration==='registered'&&['qr','gps_or_qr'].includes(e.checkin_mode)?`<button class="live-button secondary" data-action="event-qr" data-id="${esc(e.event_id)}">Сканировать QR</button>`:''}</div></article>`).join(''):empty('Опубликованных будущих событий пока нет.')}</section>`;
   }
   function routesView(){
     const allowed=Boolean(state.passport&&state.passport.consent_geo);
@@ -70,18 +146,18 @@
   }
   function contributionView(){
     const canPublic=state.passport&&state.passport.consent_public_content;
-    return `${header('Вклады','СООБЩЕСТВО · МОДЕРАЦИЯ')}
+    return `${header('Мои вклады','ПРЕДЛОЖЕНИЯ · ИСТОРИЯ')}
+      <section class="live-panel"><h2>Предложить новое место</h2><p class="live-muted">Для добавления нового заведения или городской точки доступна отдельная публичная форма. Она по-прежнему отправляет заявку напрямую в Sevastopol AI.</p><a class="live-button" href="https://yurich-citycode.github.io/YuRichHUB/suggest.html" target="_blank" rel="noopener">Открыть форму Suggest</a></section>
       <section class="live-panel"><h2>Предложить изменение или материал</h2>
-        <label>Объект каталога<select id="contribution-entity-type"><option value="event">Событие</option><option value="location">Локация</option><option value="venue_branch">Филиал заведения</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option></select></label>
-        <label>ID объекта<input id="contribution-entity-id" maxlength="128" placeholder="ID из каталога; для нового предложения можно оставить пустым"></label>
+        <label>Объект каталога<select id="contribution-entity-type"><option value="event">Событие</option><option value="location" selected>Локация</option><option value="venue_branch">Заведение</option><option value="route">Маршрут</option><option value="route_point">Точка маршрута</option></select></label>
+        <label>К какой карточке относится предложение<select id="contribution-entity-id">${contributionTargetOptions('location')}</select></label>
         <label>Тип материала<select id="contribution-kind"><option value="note">Заметка</option><option value="photo">Фотоматериал</option><option value="condition">Состояние / доступность</option><option value="correction">Исправление информации</option><option value="place_suggestion">Предложить новую локацию</option><option value="route_suggestion">Предложить маршрут</option></select></label>
         <label>Текст или описание<textarea id="contribution-text" maxlength="2500" placeholder="Подробности, адрес, ориентир, уточнение или описание маршрута"></textarea></label>
         <label>Публичная HTTPS-ссылка на фото (необязательно)<input id="contribution-photo-url" type="url" maxlength="800" placeholder="https://…"></label>
         <label class="live-check"><input id="contribution-public" type="checkbox" ${canPublic?'':'disabled'}> Разрешаю показать материал публично после модерации</label>
-        <button class="live-button" data-action="submit-contribution">Отправить на модерацию</button>
-        <p class="live-muted">Новое место или маршрут сначала попадёт в очередь. Одобрение материала не создаёт публичную запись автоматически: редактор отдельно проверяет карточку, адрес и координаты.</p>
+        <button class="live-button" data-action="submit-contribution">Отправить</button>
       </section>
-      <section class="live-panel"><h2>Мои материалы</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(c.contribution_type)} · ${esc(c.entity_type)}:${esc(c.entity_id)}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(c.moderation_status)}</span></article>`).join(''):empty('Пока материалов нет.')}</section>`;
+      <section class="live-panel"><h2>История моих предложений</h2>${state.contributions.length?state.contributions.map(c=>`<article class="live-event"><div><b>${esc(contributionLabel(c.contribution_type))} · ${esc(entityLabel(c.entity_type))}</b><small>${esc(c.text_content)} · ${esc(date(c.created_at))}</small>${c.photo_url?`<a href="${esc(c.photo_url)}" target="_blank" rel="noopener">Открыть фото</a>`:''}</div><span class="live-chip">${esc(moderationLabel(c.moderation_status))}</span></article>`).join(''):empty('Пока предложений нет.')}</section>`;
   }
   function settingsView(){
     if(state.eraseResult)return `${header('Запрос обработан','ПРИВАТНОСТЬ · ПОДТВЕРЖДЕНИЕ')}`+
@@ -94,11 +170,41 @@
         ${state.dataExport?`<label>Личная выгрузка JSON<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать JSON</button>`:''}
       </section>
       ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует бухгалтерский учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
-      <section class="live-panel"><h2>Заявка автора</h2>${state.application?`<div class="live-chip">Статус: ${esc(state.application.status)}</div>`:`<label>Имя проекта<input id="creator-brand" maxlength="120"></label><label>Город<input id="creator-city" maxlength="80" value="Севастополь"></label><label>Ссылки (каждая с новой строки)<textarea id="creator-links" maxlength="1000"></textarea></label><label>Темы через запятую<input id="creator-topics" maxlength="300"></label><label>Контакт для связи<input id="creator-contact" maxlength="120"></label><label class="live-check"><input id="creator-consent" type="checkbox"> Согласен(на) на обработку данных заявки для рассмотрения</label><button class="live-button" data-action="creator-apply">Отправить заявку</button>`}</section>`;
+    return `${header('Приватность','НАСТРОЙКИ · ТВОЙ ВЫБОР')}
+      <section class="live-panel"><h2>Согласия</h2>${toggle('public_profile','Публичный профиль','Показывать ограниченную карточку. Telegram ID и XP скрыты.')}${toggle('consent_geo','Геолокация','Разрешить GPS-проверку рядом с опубликованной точкой.')}${toggle('consent_public_content','Публичные материалы','Разрешить публикацию только после модерации.')}${toggle('consent_notifications','Уведомления','Разрешить сервисные уведомления.')}</section>
+      <section class="live-panel"><h2>Мои данные</h2><p class="live-muted">Выгрузка включает паспорт, историю XP, отметки, заявки, роли, рефералы и историю участия. Координаты будут включены в личную выгрузку только для собственных GPS-отметок.</p><button class="live-button secondary" data-action="export-data">Подготовить личную выгрузку</button>
+        ${state.dataExport?`<label>Личная выгрузка JSON<textarea id="personal-export" readonly rows="12">${esc(JSON.stringify(state.dataExport,null,2))}</textarea></label><button class="live-button" data-action="copy-export">Скопировать JSON</button>`:''}
+      </section>
+      ${!state.eraseResult?`<section class="live-panel"><h2>Удаление моих данных</h2><p class="live-muted">Будут удалены персональные действия, роли, публикации, заявки, реферальные связи, история чек-инов и XP. Исторический учёт оплаченного членства может быть обезличенно сохранён, если этого требует бухгалтерский учёт. Публичные объекты, созданные тобой, будут архивированы.</p><label>Для подтверждения введи DELETE<input id="forget-confirm" maxlength="6" autocomplete="off" placeholder="DELETE"></label><button class="live-button secondary" data-action="forget-self">Удалить мои данные</button></section>`:''}
+    `;
+  }
+  function creatorView(){
+    const application=state.application;
+    const statuses={
+      applicant:'На рассмотрении', verified_creator:'Автор подтверждён',
+      campaign_partner:'Партнёр подтверждён', suspended:'Доступ приостановлен', rejected:'Заявка отклонена'
+    };
+    const accepted=application&&['verified_creator','campaign_partner'].includes(application.status);
+    const pending=application&&application.status==='applicant';
+    const canApply=!application||['rejected','suspended'].includes(application.status);
+    return `${header('Автор и партнёр','СООБЩЕСТВО · ПРОЕКТЫ')}
+      <section class="live-panel"><h2>Статус заявки</h2>
+        ${application?`<div class="live-chip">${esc(statuses[application.status]||'Заявка получена')}</div><p class="live-muted">${pending?'Заявка принята и ожидает рассмотрения.':accepted?'Статус подтверждён. Доступные разделы появятся в зависимости от назначенных прав.':esc(application.review_reason||'По этой заявке принято решение.')} </p><small class="live-muted">Подана: ${esc(date(application.created_at))}${application.reviewed_at?` · Рассмотрена: ${esc(date(application.reviewed_at))}`:''}</small>`:empty('Заявка ещё не подавалась.')}
+      </section>
+      ${canApply?`<section class="live-panel"><h2>${application?'Подать новую заявку':'Расскажи о своём проекте'}</h2><p class="live-muted">Этот раздел для авторов городских материалов, создателей проектов и партнёров, которые хотят участвовать в развитии городской экосистемы.</p>
+        <label>Название проекта или организации<input id="creator-brand" maxlength="120" placeholder="Название проекта"></label>
+        <label>Город<input id="creator-city" maxlength="80" value="Севастополь"></label>
+        <label>Ссылки на проект (каждая с новой строки)<textarea id="creator-links" maxlength="1000" placeholder="Сайт, канал или портфолио"></textarea></label>
+        <label>Темы и направления через запятую<input id="creator-topics" maxlength="300" placeholder="Маршруты, история, культура"></label>
+        <label>Контакт для связи<input id="creator-contact" maxlength="120" placeholder="@username или телефон"></label>
+        <label class="live-check"><input id="creator-consent" type="checkbox"> Согласен(на) на обработку данных заявки для рассмотрения</label>
+        <button class="live-button" data-action="creator-apply">Отправить заявку</button>
+      </section>`:''}
+      ${accepted?`<section class="live-panel"><h2>Доступные возможности</h2><p class="live-muted">Твои полномочия определяются назначенной ролью. Доступные инструменты появятся в разделе «Разделы».</p></section>`:''}`;
   }
   function moreView(){
     const roles=new Set((state.me?.roles||[]).map(r=>r.role));
-    const links=[['routes','Маршруты','Точки, GPS-отметки и прогресс'],['checkins','Отметиться рядом','Опубликованные локации и места'],['partners','Партнёры города','Публичные верифицированные заведения'],['perks','Привилегии','Условия и филиалы'],['contribute','Мои вклады','Заметки и модерация'],['creator','Автор / партнёр','Заявки и собственные кампании']];
+    const links=[['routes','Маршруты','Точки, посещения и прогресс'],['checkins','Отметиться рядом','Опубликованные локации и места'],['partners','Партнёры города','Проверенные заведения'],['perks','Привилегии','Условия партнёров'],['contribute','Мои вклады','Предложения и история проверки'],['creator','Автор / партнёр','Заявка на участие в развитии города']];
     if(roles.has('verified_creator')||roles.has('campaign_partner')||roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['growth','Реферальные кампании','Ссылки, атрибуция и подтверждённые действия']);
     if(roles.has('organizer')||roles.has('venue_manager')||roles.has('partner_manager')||roles.has('owner')||roles.has('admin'))links.push(['workspace','Кабинет роли','События и объекты в назначенном scope']);
     if(roles.has('owner')||roles.has('admin'))links.push(['admin','Администрирование','Очередь модерации и контроль доступа']);
@@ -230,8 +336,8 @@
     render();
   }
   function render(){
-    if(state.error&&!state.me){app.innerHTML=`<main class="live-shell">${header('Паспорт временно недоступен')}<section class="live-alert">${esc(state.error)}</section><button class="live-button" data-action="retry">Повторить</button><p class="live-muted">Паспорт и XP загружаются из основного бота. Не вводите Telegram ID вручную.</p></main>`;return;}
-    const views={passport:passportView,activity:activityView,events:eventsView,routes:routesView,checkins:checkinsView,contribute:contributionView,settings:settingsView,more:moreView,partners:partnersView,perks:perksView,growth:growthView,workspace:workspaceView,admin:adminView,creator:settingsView};
+    if(state.error&&!state.me){app.innerHTML=`<main class="live-shell">${header('Паспорт временно недоступен')}<section class="live-alert">${esc(state.error)}</section><button class="live-button" data-action="retry">Повторить</button><p class="live-muted">Не удалось загрузить данные паспорта. Попробуй ещё раз.</p></main>`;return;}
+    const views={passport:passportView,activity:activityView,events:eventsView,routes:routesView,checkins:checkinsView,contribute:contributionView,settings:settingsView,more:moreView,partners:partnersView,perks:perksView,growth:growthView,workspace:workspaceView,admin:adminView,creator:creatorView};
     app.innerHTML=`<main class="live-shell">${state.error?`<div class="live-alert">${esc(state.error)}</div>`:''}${views[state.page]()}<nav class="live-nav">${nav.map(([id,label])=>`<button class="${state.page===id?'active':''}" data-page="${id}">${label}</button>`).join('')}</nav><div id="live-toast" class="live-toast" role="status"></div></main>`;
   }
   const toast=(msg)=>{const node=document.getElementById('live-toast');if(node){node.textContent=msg;node.classList.add('show');setTimeout(()=>node.classList.remove('show'),2600);}};
@@ -472,7 +578,18 @@
     }catch(e){toast(e.message);}
   };
   app.addEventListener('click',e=>{const page=e.target.closest('[data-page]');if(page){state.page=page.dataset.page;render();loadPageData(state.page);return;}const button=e.target.closest('[data-action]');if(button)send(button.dataset.action,button);});
-  app.addEventListener('change',async e=>{const input=e.target.closest('[data-privacy]');if(!input)return;try{await api('/api/privacy',{[input.dataset.privacy]:input.checked});toast('Настройка сохранена');await refresh();}catch(err){input.checked=!input.checked;toast(err.message);}});
+  app.addEventListener('change',async e=>{
+    const entityType=e.target.closest('#contribution-entity-type');
+    if(entityType){
+      const target=document.getElementById('contribution-entity-id');
+      if(target)target.innerHTML=contributionTargetOptions(entityType.value);
+      return;
+    }
+    const input=e.target.closest('[data-privacy]');
+    if(!input)return;
+    try{await api('/api/privacy',{[input.dataset.privacy]:input.checked});toast('Настройка сохранена');await refresh();}
+    catch(err){input.checked=!input.checked;toast(err.message);}
+  });
   if(tg){try{tg.ready();tg.expand();tg.setHeaderColor('#efe9df');tg.setBackgroundColor('#efe9df');}catch(_){}}
   refresh();
 })();

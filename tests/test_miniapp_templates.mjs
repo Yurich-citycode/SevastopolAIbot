@@ -25,3 +25,32 @@ test("venue and member-pass controls remain wired", () => {
   assert.match(workspace, /data-action="scan-member-pass"/);
   assert.match(workspace, /data-action="redeem-privilege"/);
 });
+
+
+test("creator application has its own page and privacy contains only privacy controls", () => {
+  const creatorStart = source.indexOf("function creatorView()");
+  const settingsStart = source.indexOf("function settingsView()");
+  const moreStart = source.indexOf("function moreView()");
+  assert.ok(creatorStart >= 0 && settingsStart >= 0 && moreStart > settingsStart);
+  const settings = source.slice(settingsStart, moreStart);
+  assert.doesNotMatch(settings, /Заявка автора|creator-apply/);
+  assert.match(source, /creator:creatorView/);
+  assert.match(source, /data-action="creator-apply"/);
+  assert.match(source, /Статус заявки/);
+});
+
+test("passport hides internal role keys and activity event codes", () => {
+  assert.match(source, /ROLE_LABELS/);
+  assert.match(source, /filter\(r=>r\.role!=='user'\)/);
+  assert.match(source, /function activityView\(\)/);
+  assert.match(source, /activityLabel\(x\.event_type\)/);
+  assert.doesNotMatch(source, /XP · не деньги и не токен/);
+  assert.doesNotMatch(source, /Actions variables/);
+});
+
+test("public Suggest remains separate from member contributions", () => {
+  assert.match(source, /https:\/\/yurich-citycode\.github\.io\/YuRichHUB\/suggest\.html/);
+  assert.match(source, /function contributionView\(\)/);
+  assert.match(source, /История моих предложений/);
+  assert.match(source, /contributionTargetOptions\('location'\)/);
+});

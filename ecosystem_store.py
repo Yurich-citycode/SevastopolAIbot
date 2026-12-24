@@ -82,7 +82,44 @@ class EcosystemStore:
                 raise RuntimeError(f"unsupported ecosystem schema version(s): {sorted(versions)}")
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-            db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (SCHEMA_VERSION, _now()))
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._repair_duplicate_base_roles(db)
+                db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?)", (SCHEMA_VERSION, _now()))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def _repair_duplicate_base_roles(self, db: sqlite3.Connection) -> None:
+        """Retire repeated system-created global user grants while preserving their audit history."""
+        rows = db.execute(
+            "SELECT * FROM roles WHERE role='user' AND scope_type='global' AND scope_id='' "
+            "AND revoked_at IS NULL ORDER BY telegram_id,granted_at,grant_id"
+        ).fetchall()
+        seen = set()
+        now = _now()
+        reason = "Duplicate base role retired during startup"
+        for row in rows:
+            telegram_id = int(row["telegram_id"])
+            if telegram_id not in seen:
+                seen.add(telegram_id)
+                continue
+            before = dict(row)
+            db.execute(
+                "UPDATE roles SET revoked_at=?,revoked_by=0,revoke_reason=? "
+                "WHERE grant_id=? AND revoked_at IS NULL",
+                (now, reason, row["grant_id"]),
+            )
+            self._audit(
+                db, 0, "role.duplicate_retired", "role", row["grant_id"],
+                before, {"revoked_at": now, "revoked_by": 0}, reason,
+            )
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS roles_one_active_global_user "
+            "ON roles(telegram_id) WHERE role='user' AND scope_type='global' "
+            "AND scope_id='' AND revoked_at IS NULL"
+        )
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -142,9 +179,15 @@ class EcosystemStore:
                        (int(telegram_id), username or "", display_name or "", now, now))
             db.execute("INSERT OR IGNORE INTO passports(passport_id,telegram_id,created_at,updated_at) VALUES(?,?,?,?)",
                        (_id("CC"), int(telegram_id), now, now))
-            db.execute("INSERT OR IGNORE INTO roles(grant_id,telegram_id,role,scope_type,scope_id,permissions_json,granted_by,reason,granted_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                       (_id("role"), int(telegram_id), "user", "global", "", _json(["view","create"]),
-                        0, "system registration", now))
+            base_role = db.execute(
+                "SELECT 1 FROM roles WHERE telegram_id=? AND role='user' AND scope_type='global' "
+                "AND scope_id='' AND revoked_at IS NULL LIMIT 1",
+                (int(telegram_id),),
+            ).fetchone()
+            if base_role is None:
+                db.execute("INSERT INTO roles(grant_id,telegram_id,role,scope_type,scope_id,permissions_json,granted_by,reason,granted_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (_id("role"), int(telegram_id), "user", "global", "", _json(["view","create"]),
+                            0, "system registration", now))
             db.commit()
         return self.get_passport(telegram_id)
 
