@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тесты бота на реальных данных из "Sevastopol AI База.xlsx" — без сети и без Telegram.
+"""Тесты интерфейса на синтетических строках — без реальной городской базы, сети и Telegram.
 
 Запуск:  .venv/bin/python tests/test_carousels.py
 """
@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 
-import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -27,8 +26,6 @@ bot.STATE_FILE = _tmp_state.name
 bot.PASSPORTS.clear()
 bot.REFERRALS.clear()
 bot.ANALYTICS_ROWS.clear()
-
-XLSX = os.path.join(ROOT, "Sevastopol AI База.xlsx")
 
 PASS = 0
 FAIL = 0
@@ -138,17 +135,76 @@ def kb_texts(markup):
     return texts, callbacks, urls
 
 
-# ── 1. Загружаем кэш из реального xlsx ───────────────────────────────────
+# ── 1. Синтетический набор для проверки интерфейса ────────────────────────
+# Никаких реальных заведений, контактов или выгрузки рабочей Google-таблицы.
+# Эти строки нужны только для проверки формирования экранов и кнопок.
 
 def load_cache():
-    xf = pd.ExcelFile(XLSX)
-    for key in ("Где поесть", "Локации", "Маршруты", "События"):
-        df = pd.read_excel(xf, sheet_name=key).astype(object).where(lambda d: d.notna(), "")
-        rows = bot.valid_rows(df.to_dict(orient="records"), require_date=(key == "События"))
-        bot.TABLE_CACHE[key] = rows
+    from datetime import date, timedelta
+
+    food_rows = []
+    for category in bot.FOOD_CATEGORIES:
+        food_rows.append({
+            "Категория": category,
+            "Подкатегория": "Тестовая",
+            "Название": f"Тестовое заведение — {category}",
+            "Описание": "Синтетическая запись для автоматической проверки карточки.",
+            "Адрес": "Тестовый адрес, 1",
+            "Район": "Центр",
+            "Координаты": "44.616000, 33.525000",
+            "Ссылка на фото": "",
+            "Вконтакте": "",
+            "Telegram": "",
+            "Сайт": "",
+            "Время работы": "ежедневно 09:00–21:00",
+        })
+
+    location_rows = []
+    for category in ("Пляжи", "Смотровые", "Закаты", "Hidden Gems",
+                     "Прогулки", "Достопримечательности", "Музеи"):
+        location_rows.append({
+            "Категория": category,
+            "Название": f"Тестовая локация — {category}",
+            "Описание": "Синтетическая точка для проверки карточки и навигации.",
+            "Ориентир": "Тестовый ориентир",
+            "Координаты": "44.616000, 33.525000",
+            "Ссылка на фото": "https://t.me/test_fixture/1" if category == "Пляжи" else "",
+        })
+
+    route_rows = []
+    for category in ("Пешие", "Велосипед", "Авто", "Вода"):
+        route_rows.append({
+            "Категория": category,
+            "Название": f"Тестовый маршрут — {category}",
+            "Длина/Время": "2 км · 45 минут",
+            "Сложность": "Лёгкая",
+            "Описание": "Синтетический маршрут для проверки карточки.",
+            "Ссылка на фото": "",
+            "Ссылка на карту": "https://maps.google.com/?q=44.616,33.525",
+            "Координаты": "44.616000, 33.525000",
+        })
+
+    event_rows = [{
+        "Категория": "Тестовое событие",
+        "Дата": (date.today() + timedelta(days=1)).strftime("%d.%m.%Y"),
+        "Место": "Тестовая площадка",
+        "Название": "Проверочное событие",
+        "Описание": "Синтетическая запись для проверки афиши.",
+        "Ссылка на афишу": "",
+        "Купить": "https://example.com/test-ticket",
+    }]
+
+    source = {
+        "Где поесть": food_rows,
+        "Локации": location_rows,
+        "Маршруты": route_rows,
+        "События": event_rows,
+    }
+    for key, rows in source.items():
+        bot.TABLE_CACHE[key] = bot.valid_rows(rows, require_date=(key == "События"))
 
 
-print("== 1. База из xlsx ==")
+print("== 1. Синтетические данные для тестов ==")
 load_cache()
 food = bot.TABLE_CACHE["Где поесть"]
 locs = bot.TABLE_CACHE["Локации"]
