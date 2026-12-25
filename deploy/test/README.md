@@ -4,7 +4,7 @@ The repository root is the single source of bot code. The TEST bot is not a seco
 
 ## Safety defaults
 
-- `TEST_MODE=1` refuses the production Google Sheets IDs. With an empty `SPREADSHEET_ID`, it uses only the bundled local XLSX snapshot and does not contact Google Sheets.
+- `TEST_MODE=1` refuses the production Google Sheets IDs. With an empty `SPREADSHEET_ID`, configure a separate test-only file with `LOCAL_XLSX_PATH` under `/var/lib/sevastopol-ai-bot-test`; the repository no longer bundles a workbook. Without a test sheet or external test file, data loading fails explicitly rather than using production data.
 - Passport JSON, route SQLite, ecosystem SQLite, and backups must remain under `/var/lib/sevastopol-ai-bot-test`; the app refuses TEST paths outside that tree or a tree overlapping production storage.
 - TEST Mini App uses port `8788` (production uses `8787`) and has no button until its own HTTPS URL is configured.
 - Use a separate Telegram test-bot token and test administrators. Do not copy the production `.env` or production data into this instance.
@@ -12,7 +12,7 @@ The repository root is the single source of bot code. The TEST bot is not a seco
 
 ## Configuration template
 
-Copy `bot.env.example` to `/etc/sevastopol-ai-bot-test.env`, fill only the test token and test admin ID, then set mode `600`. Keep `SPREADSHEET_ID` empty unless there is a separate test workbook. The sample systemd unit is `sevastopol-ai-bot-test.service`; its code directory is `/opt/sevastopol-ai-bot-test` and data directory is `/var/lib/sevastopol-ai-bot-test`.
+Copy `bot.env.example` to `/etc/sevastopol-ai-bot-test.env`, fill only the test token and test admin ID, then set mode `600`. Keep `SPREADSHEET_ID` empty unless there is a separate test workbook. When using an external test snapshot, set `LOCAL_XLSX_PATH=/var/lib/sevastopol-ai-bot-test/test-data.xlsx` and place that file there with read access for the service user. The sample systemd unit is `sevastopol-ai-bot-test.service`; its code directory is `/opt/sevastopol-ai-bot-test` and data directory is `/var/lib/sevastopol-ai-bot-test`.
 
 ## Update TEST from GitHub
 

@@ -6,8 +6,10 @@
 слишком длинные описания (лимит Telegram 4096 / подпись фото 1024),
 неизвестные категории и шапки колонок с латинской «B».
 
-Запуск из корня репозитория:
-    python tools/check_base.py
+Запуск:
+    python tools/check_base.py --sheets
+или:
+    LOCAL_XLSX_PATH="/путь/к/локальной/базе.xlsx" python tools/check_base.py
 Код возврата 1 — найдены ошибки, 0 — база чистая.
 """
 
@@ -20,7 +22,7 @@ from datetime import datetime
 
 import openpyxl
 
-XLSX = "Sevastopol AI База.xlsx"
+XLSX = os.getenv("LOCAL_XLSX_PATH", "").strip()
 
 # Бот читает не файл, а копию таблицы из Google Sheets — её тоже можно проверить
 SPREADSHEET_ID = "1ye3K2PuppKgmRtKdS6RHJLw3xOPKpwRv"
@@ -304,8 +306,11 @@ def main():
         if not path:
             return 1
 
+    if not path:
+        print("❌ Локальная база не задана. Укажи LOCAL_XLSX_PATH или запусти с --sheets.")
+        return 1
     if not os.path.exists(path):
-        print(f"❌ Файл {path!r} не найден. Запусти из корня репозитория или добавь --sheets.")
+        print(f"❌ Локальный файл {path!r} не найден. Укажи актуальный LOCAL_XLSX_PATH или добавь --sheets.")
         return 1
 
     wb = openpyxl.load_workbook(path, data_only=True)          # значения

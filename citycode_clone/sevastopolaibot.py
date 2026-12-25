@@ -239,16 +239,26 @@ def _download_xlsx(url: str) -> bytes:
     return content
 
 
-LOCAL_XLSX = Path(__file__).resolve().with_name("Sevastopol AI База.xlsx")
+def _default_local_xlsx_path() -> Path:
+    state_path = Path(STATE_FILE).expanduser()
+    if not state_path.is_absolute():
+        state_path = BASE_DIR / state_path
+    return state_path.resolve().parent / "Sevastopol AI База.xlsx"
+
+
+_local_xlsx_value = Path(env_str("LOCAL_XLSX_PATH", str(_default_local_xlsx_path()))).expanduser()
+if not _local_xlsx_value.is_absolute():
+    _local_xlsx_value = (BASE_DIR / _local_xlsx_value).resolve()
+LOCAL_XLSX = _local_xlsx_value
 
 
 async def _open_excel():
-    """Open explicit sheet or bundled snapshot; TEST never silently reads live data."""
+    """Open the configured sheet or an external read-only workbook outside the Git repository."""
     loop = asyncio.get_running_loop()
     if not SPREADSHEET_ID:
         if not LOCAL_XLSX.exists():
-            raise FileNotFoundError(f"No isolated spreadsheet configured and snapshot is missing: {LOCAL_XLSX}")
-        logger.info("TEST/local mode: reading bundled read-only snapshot %s", LOCAL_XLSX.name)
+            raise FileNotFoundError(f"No isolated spreadsheet configured and external fallback is missing: {LOCAL_XLSX}. Set LOCAL_XLSX_PATH or configure a separate test sheet.")
+        logger.info("TEST/local mode: reading external read-only snapshot %s", LOCAL_XLSX)
         return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
     url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=xlsx"
     logger.info("🔄 Кэш: обновление из configured spreadsheet")
@@ -258,7 +268,7 @@ async def _open_excel():
     except Exception as e:
         if not LOCAL_XLSX.exists():
             raise
-        logger.warning("Google Sheets недоступен (%s) — беру локальную копию %s", e, LOCAL_XLSX.name)
+        logger.warning("Google Sheets недоступен (%s) — беру внешнюю локальную копию %s", e, LOCAL_XLSX)
         return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
 
 

@@ -15,7 +15,7 @@ citycode_clone/
 ├── route_core.py            маршруты (как в основном)
 ├── card_art.py, city_intel.py, db_health.py, events_hub.py, alive_map.py
 ├── assets/                  шрифты и подложки
-├── Sevastopol AI База.xlsx  локальная копия таблицы
+├── LOCAL_XLSX_PATH           внешний read-only XLSX, не хранится в Git
 ├── CITYCODE_COLAB.ipynb     ноутбук для запуска
 ├── CITYCODE_README.md       этот файл
 └── tests/
@@ -33,7 +33,7 @@ citycode_clone/
 | Токен | `TG_TOKEN` | **другой** тестовый бот |
 | Состояние | `bot_state.json` | `bot_state_clone.json` |
 | Бэкапы | `backups/` | `backups_clone/` |
-| Таблица | рабочая | желательно тестовая |
+| Таблица | рабочая | только отдельная тестовая; путь через LOCAL_XLSX_PATH |
 
 При `TEST_MODE=1` бот **откажется стартовать**, если `STATE_FILE` или
 `BACKUP_DIR` совпадают с рабочими. Проверка идёт до подключения к Telegram:
@@ -193,5 +193,6 @@ python tests/test_routes_core.py     66 — маршруты
 6. **`rubles_per_point` по умолчанию 1.** Один балл = один рубль
    вознаграждения. Меняется у партнёра.
 
-7. **Тестовая таблица не создана.** Клон читает рабочую (только чтение).
-   Для полной изоляции создай копию таблицы и укажи её `SPREADSHEET_ID`.
+7. **Тестовая таблица не создана.** Не подключай рабочую таблицу в тестовом режиме.
+   Создай отдельную тестовую таблицу и укажи её `SPREADSHEET_ID`, либо положи
+   тестовый XLSX вне репозитория и задай путь через `LOCAL_XLSX_PATH`.
