@@ -274,16 +274,26 @@ def _download_xlsx(url: str) -> bytes:
     return content
 
 
-LOCAL_XLSX = Path(__file__).resolve().with_name("Sevastopol AI База.xlsx")
+def _default_local_xlsx_path() -> Path:
+    state_path = Path(STATE_FILE).expanduser()
+    if not state_path.is_absolute():
+        state_path = BASE_DIR / state_path
+    return state_path.resolve().parent / "Sevastopol AI База.xlsx"
+
+
+_local_xlsx_value = Path(env_str("LOCAL_XLSX_PATH", str(_default_local_xlsx_path()))).expanduser()
+if not _local_xlsx_value.is_absolute():
+    _local_xlsx_value = (BASE_DIR / _local_xlsx_value).resolve()
+LOCAL_XLSX = _local_xlsx_value
 
 
 async def _open_excel():
-    """Load the selected sheet, or a local read-only snapshot in isolated TEST mode."""
+    """Load Google Sheets, or an external read-only fallback outside the Git repository."""
     loop = asyncio.get_running_loop()
     if TEST_MODE and not SPREADSHEET_ID:
         if not LOCAL_XLSX.is_file():
-            raise RuntimeError("TEST_MODE has no test spreadsheet ID and no bundled read-only XLSX snapshot")
-        logger.info("TEST_MODE: using local read-only workbook snapshot; no Google Sheet is contacted")
+            raise RuntimeError(f"TEST_MODE has no test spreadsheet ID and no external read-only XLSX at {LOCAL_XLSX}; set LOCAL_XLSX_PATH or configure a separate test sheet")
+        logger.info("TEST_MODE: using external read-only workbook snapshot %s; no Google Sheet is contacted", LOCAL_XLSX)
         return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
     url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=xlsx"
     logger.info("🔄 Кэш: обновление из Google Sheets")
@@ -293,7 +303,7 @@ async def _open_excel():
     except Exception as e:
         if not LOCAL_XLSX.exists():
             raise
-        logger.warning("Google Sheets недоступен (%s) — беру локальную копию %s", e, LOCAL_XLSX.name)
+        logger.warning("Google Sheets недоступен (%s) — беру внешнюю локальную копию %s", e, LOCAL_XLSX)
         return await loop.run_in_executor(None, pd.ExcelFile, LOCAL_XLSX)
 
 
