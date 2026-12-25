@@ -64,6 +64,20 @@
 
 Пример команды и варианты установки описаны в [deploy/DEPLOY.md](../deploy/DEPLOY.md).
 
+## Внешняя резервная копия Google Sheets
+
+Рабочая таблица `Sevastopol AI База.xlsx` больше не хранится в GitHub. Google Sheets остаётся основным источником данных. Если нужна работа без доступа к Google Sheets, держите XLSX отдельно от репозитория.
+
+Для production systemd-установки с абсолютным `STATE_FILE=/var/lib/sevastopol-ai-bot/bot_state.json` бот автоматически ищет резервную копию по пути:
+
+`/var/lib/sevastopol-ai-bot/Sevastopol AI База.xlsx`
+
+Можно задать другой путь через `LOCAL_XLSX_PATH` в `/etc/sevastopol-ai-bot.env`. Файл должен быть читаем пользователем службы `sevastopolbot`.
+
+**Перед следующим production-обновлением** оператор сервера должен положить актуальный XLSX из Google Drive/локальной копии в постоянный каталог `/var/lib/sevastopol-ai-bot` (или указать `LOCAL_XLSX_PATH`). Не класть его только в `/opt/sevastopol-ai-bot`: updater заменяет кодовый каталог при обновлении. Сам сервер в рамках удаления файла из GitHub не обновляется.
+
+Для отдельного TEST-инстанса используйте только отдельный тестовый XLSX под `/var/lib/sevastopol-ai-bot-test`, либо отдельную тестовую Google-таблицу. Не подключайте к TEST production workbook как источник данных.
+
 ## Контрольная точка 24 декабря 2026 года
 
 Production был обновлён до `5c96b34bd7ada53e7273180a350d7838403e0976`. После обновления проверены активность systemd-сервиса, ответ Mini App API, SQLite integrity, миграции `[2, 3]` и индекс `roles_one_active_global_user`. Проверка завершилась успешно. Эта запись фиксирует состояние на указанную дату; перед следующими действиями нужно сверять фактический SHA и статус сервера.
