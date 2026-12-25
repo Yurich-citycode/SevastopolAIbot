@@ -42,3 +42,7 @@ alive-maps-service/data/fonts/
 alive-maps-service/data/graph-cache/
 alive-maps-service/cloudflared
 alive-maps-service/diagnostics.txt
+
+# Working Google Sheets export is private operational data; keep local/server copies outside Git.
+/Sevastopol AI База.xlsx
+/citycode_clone/Sevastopol AI База.xlsx
