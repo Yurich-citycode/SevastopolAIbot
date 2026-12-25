@@ -16,28 +16,20 @@ Google-таблице: бот загружает их в память и обн�
 
 ## Структура репозитория
 
-| Файл | Что это |
-|---|---|
-| `sevastopolaibot.py` | Код моего бота на aiogram 3 |
-| `Sevastopol AI База.xlsx` | База: Где поесть / Локации / События / Маршруты и служебные листы |
-| `Sevastopol AI Архив событий.xlsx` | Прошедшие события — я храню их на память, бот их не читает |
-| `requirements.txt` | Зависимости моего бота |
-| `.env.example` | Шаблон настроек: я копирую его в `.env` и ставлю права `600` |
-| `install.sh` | Моя установка и обновление на сервере одной командой |
-| `deploy/update_from_github.sh` | Pinned GitHub updater с dry-run, backup и rollback; применять только после TEST acceptance и письменного допуска |
-| `Dockerfile`, `.dockerignore` | Запуск моего бота в контейнере |
-| `START_HERE.md` | Моя памятка по быстрому запуску бота |
-| `FILL_PACK.md` | Что и как я вставляю в Google-таблицу вручную |
-| `SECURITY.md` | Как я храню и ротирую секреты |
-| `tests/test_carousels.py` | Мои тесты: карусели, колбэки, XP, лимиты Telegram, состояние и ENV |
-| `tools/check_base.py` | Моя проверка базы: дубликаты, координаты, лимиты Telegram и даты |
-| `tools/setup_env.py` | Мастер первого запуска: создаёт `.env` и проверяет токен |
-| `notebooks/SevastopolAI_bot.ipynb` | Colab-ноутбук — я запускаю бота одной ячейкой |
-| `suggest.html` | Моя веб-форма «✍️ Предложить место» |
-| `alive-maps.html` | Мой эксперимент «Alive Maps»: пешеходные маршруты не по кратчайшему пути, а по самому живому |
-| `alive_map.py` | Мост бота в живую карту: кнопка «🗺 Живая карта», `/route <место>`, картинка маршрута |
-| `worker/` | Мой Cloudflare Worker, который принимает заявки с формы |
-| `testwidgetsbot/` | Отдельный тест-бот на виджетах Telegram: своя папка, свой токен, главного бота не трогает |
+Основные части проекта:
+
+- `sevastopolaibot.py` и корневые Python-модули — актуальный Telegram-бот, City Passport API и маршруты.
+- `miniapp/app/` — frontend City Passport Mini App.
+- `storage_migrations/` — миграции SQLite.
+- `tests/` — автоматические тесты основной версии; изолированные legacy-сценарии лежат в `citycode_clone/tests/`.
+- `deploy/` — установка, обновление, TEST и серверная конфигурация.
+- `docs/` — инструкции по архитектуре, релизу, API и маршрутам.
+- `worker/`, `alive-maps-service/`, `testwidgetsbot/` — отдельные сервисы и эксперименты.
+- `citycode_clone/`, `public-version/`, `notebooks/` — изолированный клон, публичные страницы и вспомогательный Colab-ноутбук.
+
+Подробная карта всех папок, правила веток и список сохранённых прототипов: [docs/REPOSITORY_MAP.md](docs/REPOSITORY_MAP.md).
+
+Порядок разработки и выпуска: [docs/MINBOT_RELEASE.md](docs/MINBOT_RELEASE.md).
 
 Данные я правлю прямо в рабочей Google-таблице. Лист «События» я заполняю
 вручную, а прошедшие события переношу в `Sevastopol AI Архив событий.xlsx`.
